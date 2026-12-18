@@ -1,0 +1,2207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gearbloom Defense</title>
+<meta name="description" content="Plant clockwork flowers, rotate the seasons, and defend the Heartwood Core through fifteen waves.">
+<style>
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #101812;
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  #game {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    outline: none;
+    cursor: crosshair;
+    touch-action: none;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+</style>
+</head>
+<body>
+<canvas id="game" tabindex="0" aria-label="Gearbloom Defense game canvas"></canvas>
+<p class="sr-only">Gearbloom Defense is a desktop strategy game. Use the mouse to plant and upgrade clockwork flowers. Keys 1 to 4 choose a flower, arrow keys move the planting cursor, Enter plants or starts a wave, Space rotates the season, P pauses, F changes speed, H shows help, and M mutes sound.</p>
+<script>
+"use strict";
+
+/*
+  Gearbloom Defense
+  An original seasonal tower-defense game made for OpenGame Game Jam #1.
+  Everything is drawn and synthesized locally: no downloads, accounts, ads,
+  payments, tracking, or network calls.
+*/
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d", { alpha: false });
+
+const COLS = 12;
+const ROWS = 8;
+const MAX_WAVE = 15;
+const SAVE_KEY = "gearbloom-defense-best-v1";
+
+const SEASONS = [
+  { name: "Spring", short: "SPR", icon: "✿", color: "#7ee787", dark: "#245c35", sky: "#17351f", tileA: "#315c35", tileB: "#2a5130" },
+  { name: "Summer", short: "SUM", icon: "☀", color: "#ffd166", dark: "#7a5510", sky: "#3a2c12", tileA: "#5d612e", tileB: "#52582a" },
+  { name: "Autumn", short: "AUT", icon: "🍂", color: "#ff9f68", dark: "#74351d", sky: "#382016", tileA: "#5b4630", tileB: "#513d2b" },
+  { name: "Winter", short: "WIN", icon: "❄", color: "#9be7ff", dark: "#24566b", sky: "#142d3a", tileA: "#335664", tileB: "#2d4d5a" }
+];
+
+const TOWERS = [
+  {
+    id: "slinger", name: "Sprocket Slinger", short: "Slinger", season: 0, cost: 40,
+    range: 2.5, damage: 9, rate: 2.05, projectileSpeed: 9.5, splash: 0,
+    color: "#7ee787", accent: "#eaffea", blurb: "Fast brass seeds. Reliable all season."
+  },
+  {
+    id: "mortar", name: "Sunpetal Mortar", short: "Mortar", season: 1, cost: 78,
+    range: 3.05, damage: 36, rate: 0.48, projectileSpeed: 5.4, splash: 1.05,
+    color: "#ffd166", accent: "#fff3c4", blurb: "Slow solar shells burst over a crowd."
+  },
+  {
+    id: "frostcap", name: "Frostcap Sprayer", short: "Frostcap", season: 3, cost: 66,
+    range: 2.35, damage: 5, rate: 1.3, projectileSpeed: 8.2, splash: 0.62,
+    color: "#9be7ff", accent: "#e8fbff", blurb: "Chilling mist slows every pest it touches."
+  },
+  {
+    id: "dynamo", name: "Thorn Dynamo", short: "Dynamo", season: 2, cost: 92,
+    range: 2.8, damage: 27, rate: 0.74, projectileSpeed: 0, splash: 0,
+    color: "#ff9f68", accent: "#ffe4d1", blurb: "Lightning arcs from thorn to thorn."
+  }
+];
+
+const ENEMIES = {
+  mite:   { name: "Rust Mite", hp: 44, speed: 0.76, reward: 4, damage: 1, radius: 0.24, color: "#d96c47", dark: "#6e2d1d" },
+  beetle: { name: "Boiler Beetle", hp: 178, speed: 0.53, reward: 7, damage: 2, radius: 0.34, color: "#8d6e63", dark: "#3e2723" },
+  wasp:   { name: "Cinder Wasp", hp: 76, speed: 1.1, reward: 6, damage: 1, radius: 0.27, color: "#f4c542", dark: "#6d4c00" },
+  spore:  { name: "Mender Spore", hp: 142, speed: 0.62, reward: 10, damage: 1, radius: 0.32, color: "#b388ff", dark: "#4527a0" },
+  brute:  { name: "Foundry Brute", hp: 640, speed: 0.43, reward: 19, damage: 4, radius: 0.44, color: "#ef5350", dark: "#641b1b" },
+  boss:   { name: "The Rustbound King", hp: 5200, speed: 0.34, reward: 240, damage: 14, radius: 0.62, color: "#ff7043", dark: "#4e1608" }
+};
+
+const PATH_POINTS = [
+  [-1.2, 1.5], [2.5, 1.5], [2.5, 5.5], [5.5, 5.5],
+  [5.5, 2.5], [8.5, 2.5], [8.5, 6.5], [12.4, 6.5]
+];
+
+const pathCells = new Set();
+for (let i = 0; i < PATH_POINTS.length - 1; i++) {
+  const [x1, y1] = PATH_POINTS[i];
+  const [x2, y2] = PATH_POINTS[i + 1];
+  const steps = Math.ceil(Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1)) * 4);
+  for (let s = 0; s <= steps; s++) {
+    const x = Math.floor(x1 + (x2 - x1) * s / steps);
+    const y = Math.floor(y1 + (y2 - y1) * s / steps);
+    if (x >= 0 && x < COLS && y >= 0 && y < ROWS) pathCells.add(x + "," + y);
+  }
+}
+
+function seededRandom(seed) {
+  let value = seed >>> 0;
+  return function () {
+    value = (value * 1664525 + 1013904223) >>> 0;
+    return value / 4294967296;
+  };
+}
+const decorRandom = seededRandom(20261218);
+const decor = [];
+for (let y = 0; y < ROWS; y++) {
+  for (let x = 0; x < COLS; x++) {
+    if (pathCells.has(x + "," + y)) continue;
+    const roll = decorRandom();
+    if (roll < 0.34) decor.push({ x: x + 0.18 + decorRandom() * 0.64, y: y + 0.18 + decorRandom() * 0.64, kind: roll < 0.13 ? "flower" : roll < 0.25 ? "grass" : "stone", phase: decorRandom() * Math.PI * 2, size: 0.7 + decorRandom() * 0.7 });
+  }
+}
+
+let view = { w: 1280, h: 720, dpr: 1, panelW: 300, boardX: 24, boardY: 24, cell: 72, boardW: COLS * 72, boardH: ROWS * 72 };
+let buttons = [];
+let mouse = { x: -999, y: -999, down: false };
+let lastTime = performance.now();
+let elapsed = 0;
+let audioCtx = null;
+let masterGain = null;
+
+const best = loadBest();
+const state = freshState("title");
+
+function loadBest() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SAVE_KEY) || "{}");
+    return { score: Number(parsed.score) || 0, wave: Number(parsed.wave) || 0, wins: Number(parsed.wins) || 0 };
+  } catch (_) {
+    return { score: 0, wave: 0, wins: 0 };
+  }
+}
+
+function saveBest() {
+  best.score = Math.max(best.score, Math.floor(state.score));
+  best.wave = Math.max(best.wave, state.wave);
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(best)); } catch (_) {}
+}
+
+function freshState(mode) {
+  return {
+    mode,
+    previousMode: "playing",
+    gears: 150,
+    core: 20,
+    maxCore: 20,
+    wave: 0,
+    score: 0,
+    kills: 0,
+    leaked: 0,
+    season: 0,
+    seasonTimer: 18,
+    chronoCooldown: 0,
+    speed: 1,
+    paused: false,
+    muted: false,
+    autoStart: false,
+    waveActive: false,
+    spawnQueue: [],
+    spawnTimer: 0,
+    buildCountdown: 0,
+    selectedBuild: 0,
+    selectedTower: null,
+    cursor: { x: 1, y: 2 },
+    hover: null,
+    towers: [],
+    enemies: [],
+    projectiles: [],
+    beams: [],
+    particles: [],
+    floaters: [],
+    message: "Plant flowers, then call Wave 1.",
+    messageTimer: 5,
+    banner: "",
+    bannerTimer: 0,
+    shake: 0,
+    coreFlash: 0,
+    startedAt: 0,
+    finishedAt: 0
+  };
+}
+
+function resetGame(mode = "playing") {
+  const muted = state.muted;
+  Object.assign(state, freshState(mode));
+  state.muted = muted;
+  state.startedAt = elapsed;
+  if (mode === "playing") {
+    state.buildCountdown = 14;
+    state.message = "Plant two or three flowers. Wave 1 arrives soon, or press Enter now.";
+    state.messageTimer = 7;
+  }
+}
+
+function resize() {
+  const w = Math.max(320, window.innerWidth);
+  const h = Math.max(320, window.innerHeight);
+  const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  canvas.style.width = w + "px";
+  canvas.style.height = h + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const panelW = Math.round(clamp(w * 0.235, 248, 332));
+  const margin = w < 1100 ? 14 : 24;
+  const availableW = w - panelW - margin * 2;
+  const availableH = h - margin * 2;
+  const cell = Math.min(availableW / COLS, availableH / ROWS, 132);
+  const boardW = cell * COLS;
+  const boardH = cell * ROWS;
+  view = {
+    w, h, dpr, panelW,
+    boardX: margin + Math.max(0, (availableW - boardW) / 2),
+    boardY: margin + Math.max(0, (availableH - boardH) / 2),
+    cell, boardW, boardH
+  };
+}
+window.addEventListener("resize", resize);
+resize();
+
+function clamp(value, min, max) { return Math.max(min, Math.min(max, value)); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function dist(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by); }
+function cellCenter(gx, gy) { return { x: gx + 0.5, y: gy + 0.5 }; }
+function toScreen(gx, gy) { return { x: view.boardX + gx * view.cell, y: view.boardY + gy * view.cell }; }
+function seasonRelation(a, b) {
+  if (a === b) return 0;
+  if ((a + 2) % 4 === b) return 2;
+  return 1;
+}
+function formatTime(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+
+function ensureAudio() {
+  if (audioCtx || state.muted) return;
+  try {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = 0.16;
+    masterGain.connect(audioCtx.destination);
+  } catch (_) {
+    audioCtx = null;
+  }
+}
+
+function tone(freq, duration = 0.08, type = "sine", volume = 0.5, slide = 0) {
+  if (state.muted) return;
+  ensureAudio();
+  if (!audioCtx || !masterGain) return;
+  if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+  const now = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, now);
+  if (slide) osc.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), now + duration);
+  gain.gain.setValueAtTime(volume, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+  osc.connect(gain).connect(masterGain);
+  osc.start(now);
+  osc.stop(now + duration + 0.02);
+}
+
+function sound(name) {
+  if (name === "plant") { tone(330, 0.09, "triangle", 0.45, 180); tone(660, 0.12, "sine", 0.25, 120); }
+  else if (name === "shoot") tone(720 + Math.random() * 120, 0.035, "square", 0.08, -260);
+  else if (name === "boom") tone(110, 0.18, "sawtooth", 0.28, -55);
+  else if (name === "zap") tone(980, 0.07, "sawtooth", 0.13, -620);
+  else if (name === "coin") tone(880, 0.06, "sine", 0.16, 260);
+  else if (name === "hurt") { tone(150, 0.22, "sawtooth", 0.4, -70); tone(75, 0.3, "triangle", 0.35, -25); }
+  else if (name === "season") { tone(440, 0.16, "sine", 0.25, 220); tone(660, 0.2, "sine", 0.18, 220); }
+  else if (name === "win") [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => tone(f, 0.22, "triangle", 0.32), i * 110));
+  else if (name === "lose") [392, 330, 262, 196].forEach((f, i) => setTimeout(() => tone(f, 0.25, "triangle", 0.3), i * 130));
+  else if (name === "click") tone(520, 0.045, "triangle", 0.18, 80);
+  else if (name === "error") tone(180, 0.1, "square", 0.16, -50);
+}
+
+function setMessage(text, seconds = 4) {
+  state.message = text;
+  state.messageTimer = seconds;
+}
+function setBanner(text, seconds = 2.2) {
+  state.banner = text;
+  state.bannerTimer = seconds;
+}
+
+function towerAt(gx, gy) {
+  return state.towers.find(t => t.gx === gx && t.gy === gy) || null;
+}
+
+function canPlant(gx, gy) {
+  return gx >= 0 && gx < COLS && gy >= 0 && gy < ROWS &&
+    !pathCells.has(gx + "," + gy) && !towerAt(gx, gy);
+}
+
+function towerStats(tower) {
+  const base = TOWERS[tower.type];
+  const levelScale = [1, 1.72, 2.72][tower.level - 1];
+  const relation = seasonRelation(base.season, state.season);
+  const bloom = relation === 0 ? 1.55 : relation === 2 ? 0.72 : 1;
+  return {
+    damage: base.damage * levelScale * bloom,
+    range: base.range + (tower.level - 1) * 0.18 + (relation === 0 ? 0.22 : 0),
+    rate: base.rate * (1 + (tower.level - 1) * 0.16) * (relation === 0 ? 1.18 : relation === 2 ? 0.88 : 1),
+    splash: base.splash * (1 + (tower.level - 1) * 0.16),
+    bloom,
+    relation
+  };
+}
+
+function upgradeCost(tower) {
+  if (tower.level >= 3) return Infinity;
+  return Math.round(TOWERS[tower.type].cost * (tower.level === 1 ? 1.15 : 2.05));
+}
+
+function plantTower(gx, gy) {
+  if (state.mode !== "playing" || state.paused) return false;
+  const spec = TOWERS[state.selectedBuild];
+  if (!canPlant(gx, gy)) {
+    setMessage(pathCells.has(gx + "," + gy) ? "The pest road must stay clear." : "That plot is already occupied.", 2.5);
+    sound("error");
+    return false;
+  }
+  if (state.gears < spec.cost) {
+    setMessage("Need " + spec.cost + " gears for " + spec.name + ".", 2.5);
+    sound("error");
+    return false;
+  }
+  state.gears -= spec.cost;
+  const tower = {
+    gx, gy, type: state.selectedBuild, level: 1, cooldown: 0.15,
+    angle: -Math.PI / 2, flash: 0, kills: 0, totalSpent: spec.cost,
+    born: elapsed, recoil: 0
+  };
+  state.towers.push(tower);
+  state.selectedTower = tower;
+  state.cursor = { x: gx, y: gy };
+  burst(gx + 0.5, gy + 0.5, spec.color, 18, 0.055);
+  addFloater(gx + 0.5, gy + 0.15, spec.short + " planted", spec.color);
+  setMessage(spec.name + " blooms strongest in " + SEASONS[spec.season].name + ".", 3);
+  sound("plant");
+  return true;
+}
+
+function upgradeSelected() {
+  const tower = state.selectedTower;
+  if (!tower || state.mode !== "playing") return;
+  const cost = upgradeCost(tower);
+  if (!Number.isFinite(cost)) { setMessage("This flower is fully grown.", 2.5); return; }
+  if (state.gears < cost) { setMessage("Upgrade needs " + cost + " gears.", 2.5); sound("error"); return; }
+  state.gears -= cost;
+  tower.totalSpent += cost;
+  tower.level += 1;
+  tower.flash = 0.35;
+  burst(tower.gx + 0.5, tower.gy + 0.5, "#ffffff", 26, 0.07);
+  addFloater(tower.gx + 0.5, tower.gy + 0.1, "Level " + tower.level + "!", "#ffffff");
+  sound("plant");
+}
+
+function sellSelected() {
+  const tower = state.selectedTower;
+  if (!tower || state.mode !== "playing") return;
+  const refund = Math.round(tower.totalSpent * 0.7);
+  state.gears += refund;
+  burst(tower.gx + 0.5, tower.gy + 0.5, "#ffd166", 16, 0.05);
+  addFloater(tower.gx + 0.5, tower.gy + 0.15, "+" + refund + " gears", "#ffd166");
+  state.towers = state.towers.filter(t => t !== tower);
+  state.selectedTower = null;
+  sound("coin");
+}
+
+function rotateSeason(manual = true) {
+  if (state.mode !== "playing") return false;
+  if (manual && state.chronoCooldown > 0) {
+    setMessage("Chrono Dial recharging: " + state.chronoCooldown.toFixed(1) + "s", 2);
+    sound("error");
+    return false;
+  }
+  state.season = (state.season + 1) % 4;
+  state.seasonTimer = 18;
+  if (manual) state.chronoCooldown = 4.5;
+  const season = SEASONS[state.season];
+  setBanner(season.icon + " " + season.name + " turns", 1.7);
+  setMessage(season.name + " flowers bloom. " + SEASONS[(state.season + 2) % 4].name + " wards are vulnerable.", 3.5);
+  for (let i = 0; i < 42; i++) {
+    state.particles.push({
+      x: Math.random() * COLS, y: -0.3 - Math.random() * 1.5,
+      vx: -0.12 + Math.random() * 0.24, vy: 0.45 + Math.random() * 0.65,
+      life: 1.6 + Math.random(), maxLife: 2.6, size: 0.035 + Math.random() * 0.055,
+      color: season.color, gravity: 0.02, shape: "petal", spin: Math.random() * 6
+    });
+  }
+  sound("season");
+  return true;
+}
+
+function waveComposition(wave) {
+  const queue = [];
+  const add = (type, count, gap = 0.72) => {
+    for (let i = 0; i < count; i++) queue.push({ type, gap });
+  };
+  if (wave === 1) add("mite", 9, 0.78);
+  else if (wave === 2) { add("mite", 10, 0.62); add("beetle", 2, 1.1); }
+  else if (wave === 3) { add("mite", 8, 0.55); add("wasp", 5, 0.62); add("beetle", 2, 1); }
+  else if (wave === 4) { add("beetle", 5, 0.95); add("mite", 12, 0.42); }
+  else if (wave === 5) { add("wasp", 9, 0.48); add("spore", 2, 1.2); add("beetle", 4, 0.9); }
+  else if (wave === 6) { add("mite", 18, 0.34); add("brute", 1, 1.4); add("wasp", 6, 0.5); }
+  else if (wave === 7) { add("beetle", 8, 0.72); add("spore", 3, 1.05); add("mite", 12, 0.36); }
+  else if (wave === 8) { add("wasp", 14, 0.38); add("brute", 2, 1.25); add("beetle", 5, 0.75); }
+  else if (wave === 9) { add("spore", 4, 0.95); add("mite", 20, 0.3); add("beetle", 7, 0.65); }
+  else if (wave === 10) { add("brute", 4, 1.05); add("wasp", 12, 0.4); add("spore", 3, 1); }
+  else if (wave === 11) { add("beetle", 12, 0.55); add("mite", 18, 0.28); add("brute", 3, 1); }
+  else if (wave === 12) { add("wasp", 20, 0.32); add("spore", 5, 0.85); add("brute", 4, 0.95); }
+  else if (wave === 13) { add("brute", 6, 0.9); add("beetle", 12, 0.48); add("mite", 22, 0.25); }
+  else if (wave === 14) { add("spore", 6, 0.8); add("wasp", 18, 0.3); add("brute", 6, 0.85); add("beetle", 8, 0.5); }
+  else if (wave === 15) {
+    add("mite", 14, 0.3); add("beetle", 8, 0.55); add("wasp", 12, 0.36);
+    add("spore", 4, 0.9); add("brute", 5, 0.9); add("boss", 1, 1.6); add("wasp", 10, 0.42);
+  }
+  return queue;
+}
+
+function wavePreview(wave) {
+  if (wave > MAX_WAVE) return "The orchard is safe.";
+  const counts = {};
+  for (const item of waveComposition(wave)) counts[item.type] = (counts[item.type] || 0) + 1;
+  return Object.entries(counts).map(([type, count]) => count + " " + ENEMIES[type].name.replace("The ", "")).join(" · ");
+}
+
+function startWave() {
+  if (state.mode !== "playing" || state.waveActive || state.wave >= MAX_WAVE) return false;
+  state.wave += 1;
+  state.spawnQueue = waveComposition(state.wave);
+  state.spawnTimer = 0.35;
+  state.waveActive = true;
+  state.buildCountdown = 0;
+  setBanner("Wave " + state.wave + (state.wave === MAX_WAVE ? " — The Rustbound King" : ""), 2.3);
+  setMessage(wavePreview(state.wave), 4.5);
+  sound("season");
+  saveBest();
+  return true;
+}
+
+function spawnEnemy(type) {
+  const base = ENEMIES[type];
+  const hpScale = 1 + (state.wave - 1) * 0.30 + Math.pow(Math.max(0, state.wave - 9), 2) * 0.03;
+  const season = type === "boss" ? (state.season + 2) % 4 : Math.floor(Math.random() * 4);
+  const enemy = {
+    type,
+    x: PATH_POINTS[0][0], y: PATH_POINTS[0][1],
+    waypoint: 1,
+    hp: base.hp * hpScale,
+    maxHp: base.hp * hpScale,
+    speed: base.speed * (1 + Math.min(0.22, state.wave * 0.008)) * (0.94 + Math.random() * 0.12),
+    reward: Math.round(base.reward * (1 + state.wave * 0.035)),
+    damage: base.damage,
+    radius: base.radius,
+    season,
+    distanceTravelled: 0,
+    slowTimer: 0,
+    slowFactor: 1,
+    healTimer: 1 + Math.random(),
+    wobble: Math.random() * Math.PI * 2,
+    flash: 0,
+    dead: false,
+    escaped: false
+  };
+  state.enemies.push(enemy);
+  burst(enemy.x + 0.4, enemy.y, SEASONS[season].color, type === "boss" ? 42 : 7, 0.045);
+  if (type === "boss") {
+    setBanner("👑 THE RUSTBOUND KING", 3);
+    state.shake = Math.max(state.shake, 0.35);
+    sound("hurt");
+  }
+}
+
+function damageEnemy(enemy, amount, sourceSeason, sourceTower = null) {
+  if (!enemy || enemy.dead || enemy.escaped) return 0;
+  const relation = seasonRelation(sourceSeason, enemy.season);
+  const wardMultiplier = relation === 0 ? 0.62 : relation === 2 ? 1.48 : 1;
+  const dealt = amount * wardMultiplier;
+  enemy.hp -= dealt;
+  enemy.flash = 0.12;
+  if (enemy.hp <= 0) killEnemy(enemy, sourceTower);
+  return dealt;
+}
+
+function killEnemy(enemy, sourceTower = null) {
+  if (enemy.dead) return;
+  enemy.dead = true;
+  state.kills += 1;
+  state.gears += enemy.reward;
+  const points = Math.round(enemy.reward * 14 + enemy.maxHp * 0.12 + state.wave * 8);
+  state.score += points;
+  if (sourceTower) sourceTower.kills += 1;
+  burst(enemy.x, enemy.y, ENEMIES[enemy.type].color, enemy.type === "boss" ? 90 : 16, enemy.type === "boss" ? 0.09 : 0.05);
+  burst(enemy.x, enemy.y, "#ffd166", enemy.type === "boss" ? 55 : 7, 0.04);
+  addFloater(enemy.x, enemy.y - 0.35, "+" + enemy.reward + " ⚙", "#ffd166");
+  if (enemy.type === "boss") {
+    state.shake = 0.7;
+    setBanner("The Rustbound King falls!", 3);
+  }
+  sound(enemy.type === "boss" || enemy.type === "brute" ? "boom" : "coin");
+}
+
+function burst(x, y, color, count, size = 0.05) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 0.35 + Math.random() * 1.45;
+    state.particles.push({
+      x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed - 0.25,
+      life: 0.45 + Math.random() * 0.75, maxLife: 1.2,
+      size: size * (0.55 + Math.random()), color, gravity: 1.15,
+      shape: Math.random() < 0.35 ? "petal" : "circle", spin: Math.random() * 6
+    });
+  }
+  if (state.particles.length > 650) state.particles.splice(0, state.particles.length - 650);
+}
+
+function addFloater(x, y, text, color = "#ffffff") {
+  state.floaters.push({ x, y, text, color, life: 1.25, maxLife: 1.25 });
+  if (state.floaters.length > 36) state.floaters.shift();
+}
+
+function finishGame(won) {
+  state.mode = won ? "won" : "lost";
+  state.finishedAt = elapsed;
+  state.waveActive = false;
+  if (won) {
+    state.score += state.core * 250 + state.gears * 2 + 5000;
+    best.wins += 1;
+    setBanner("The orchard blooms again!", 4);
+    sound("win");
+    for (let i = 0; i < 7; i++) {
+      setTimeout(() => burst(1.5 + Math.random() * 9, 1 + Math.random() * 6, SEASONS[i % 4].color, 34, 0.07), i * 140);
+    }
+  } else {
+    setBanner("The Heartwood Core has fallen", 4);
+    sound("lose");
+  }
+  saveBest();
+}
+
+function update(dt) {
+  elapsed += dt;
+  state.messageTimer = Math.max(0, state.messageTimer - dt);
+  state.bannerTimer = Math.max(0, state.bannerTimer - dt);
+  state.shake = Math.max(0, state.shake - dt * 1.8);
+  state.coreFlash = Math.max(0, state.coreFlash - dt * 2.2);
+  updateParticles(dt);
+
+  if (state.mode !== "playing" || state.paused) return;
+  const steps = state.speed;
+  const stepDt = Math.min(dt, 0.05);
+  for (let i = 0; i < steps; i++) updatePlaying(stepDt);
+}
+
+function updatePlaying(dt) {
+  state.chronoCooldown = Math.max(0, state.chronoCooldown - dt);
+  state.seasonTimer -= dt;
+  if (state.seasonTimer <= 0) rotateSeason(false);
+
+  if (!state.waveActive && state.buildCountdown > 0) {
+    state.buildCountdown -= dt;
+    if (state.buildCountdown <= 0) startWave();
+  }
+
+  if (state.waveActive && state.spawnQueue.length) {
+    state.spawnTimer -= dt;
+    while (state.spawnTimer <= 0 && state.spawnQueue.length) {
+      const next = state.spawnQueue.shift();
+      spawnEnemy(next.type);
+      state.spawnTimer += next.gap;
+    }
+  }
+
+  updateEnemies(dt);
+  updateTowers(dt);
+  updateProjectiles(dt);
+
+  state.enemies = state.enemies.filter(enemy => !enemy.dead && !enemy.escaped);
+  state.projectiles = state.projectiles.filter(p => !p.done);
+  state.beams = state.beams.filter(beam => (beam.life -= dt) > 0);
+
+  if (state.core <= 0 && state.mode === "playing") {
+    state.core = 0;
+    finishGame(false);
+    return;
+  }
+
+  if (state.waveActive && !state.spawnQueue.length && state.enemies.length === 0) {
+    state.waveActive = false;
+    const bonus = 18 + state.wave * 2;
+    state.gears += bonus;
+    state.score += 350 + state.wave * 90;
+    addFloater(6, 0.65, "Wave clear +" + bonus + " ⚙", "#ffd166");
+    if (state.wave >= MAX_WAVE) {
+      finishGame(true);
+    } else {
+      setBanner("Wave " + state.wave + " cleared", 1.8);
+      setMessage("Bonus +" + bonus + " gears. Upgrade, replant, or press Enter for Wave " + (state.wave + 1) + ".", 5);
+      if (state.autoStart) state.buildCountdown = 4;
+      sound("coin");
+      saveBest();
+    }
+  }
+}
+
+function updateEnemies(dt) {
+  for (const enemy of state.enemies) {
+    if (enemy.dead || enemy.escaped) continue;
+    enemy.flash = Math.max(0, enemy.flash - dt);
+    enemy.wobble += dt * (enemy.type === "wasp" ? 13 : 7);
+    enemy.slowTimer = Math.max(0, enemy.slowTimer - dt);
+    if (enemy.slowTimer <= 0) enemy.slowFactor = 1;
+
+    if (enemy.type === "spore") {
+      enemy.healTimer -= dt;
+      if (enemy.healTimer <= 0) {
+        enemy.healTimer = 2.1;
+        let healed = false;
+        for (const ally of state.enemies) {
+          if (ally === enemy || ally.dead || ally.escaped || ally.type === "boss") continue;
+          if (dist(enemy.x, enemy.y, ally.x, ally.y) < 1.45 && ally.hp < ally.maxHp) {
+            ally.hp = Math.min(ally.maxHp, ally.hp + ally.maxHp * 0.055 + 5);
+            healed = true;
+            state.beams.push({ x1: enemy.x, y1: enemy.y, x2: ally.x, y2: ally.y, color: "#ce93d8", life: 0.22, maxLife: 0.22, width: 0.035 });
+          }
+        }
+        if (healed) burst(enemy.x, enemy.y, "#ce93d8", 8, 0.04);
+      }
+    }
+
+    let move = enemy.speed * enemy.slowFactor * dt;
+    while (move > 0 && enemy.waypoint < PATH_POINTS.length) {
+      const [tx, ty] = PATH_POINTS[enemy.waypoint];
+      const dx = tx - enemy.x;
+      const dy = ty - enemy.y;
+      const remaining = Math.hypot(dx, dy);
+      if (remaining <= move) {
+        enemy.x = tx; enemy.y = ty;
+        enemy.distanceTravelled += remaining;
+        move -= remaining;
+        enemy.waypoint += 1;
+      } else {
+        enemy.x += dx / remaining * move;
+        enemy.y += dy / remaining * move;
+        enemy.distanceTravelled += move;
+        move = 0;
+      }
+    }
+
+    if (enemy.waypoint >= PATH_POINTS.length) {
+      enemy.escaped = true;
+      state.leaked += 1;
+      state.core -= enemy.damage;
+      state.coreFlash = 1;
+      state.shake = Math.max(state.shake, enemy.type === "boss" ? 0.8 : 0.32);
+      burst(11.65, 6.5, "#ff5252", 30, 0.07);
+      addFloater(11.35, 5.85, "-" + enemy.damage + " Core", "#ff8a80");
+      setMessage(ENEMIES[enemy.type].name + " reached the Heartwood Core!", 3.5);
+      sound("hurt");
+    }
+  }
+}
+
+function updateTowers(dt) {
+  for (const tower of state.towers) {
+    const spec = TOWERS[tower.type];
+    const stats = towerStats(tower);
+    const center = cellCenter(tower.gx, tower.gy);
+    tower.flash = Math.max(0, tower.flash - dt);
+    tower.recoil = Math.max(0, tower.recoil - dt * 5);
+    tower.cooldown -= dt;
+
+    let target = null;
+    let bestProgress = -Infinity;
+    for (const enemy of state.enemies) {
+      if (enemy.dead || enemy.escaped) continue;
+      if (dist(center.x, center.y, enemy.x, enemy.y) <= stats.range + enemy.radius) {
+        if (enemy.distanceTravelled > bestProgress) {
+          bestProgress = enemy.distanceTravelled;
+          target = enemy;
+        }
+      }
+    }
+    if (target) {
+      const desired = Math.atan2(target.y - center.y, target.x - center.x);
+      let delta = desired - tower.angle;
+      while (delta > Math.PI) delta -= Math.PI * 2;
+      while (delta < -Math.PI) delta += Math.PI * 2;
+      tower.angle += clamp(delta, -dt * 7, dt * 7);
+    } else {
+      tower.angle += dt * 0.22;
+    }
+
+    if (target && tower.cooldown <= 0) {
+      tower.cooldown = 1 / stats.rate;
+      tower.flash = 0.12;
+      tower.recoil = 1;
+      fireTower(tower, spec, stats, center, target);
+    }
+  }
+}
+
+function fireTower(tower, spec, stats, center, target) {
+  if (spec.id === "dynamo") {
+    const hit = new Set();
+    let from = { x: center.x, y: center.y };
+    let current = target;
+    let damage = stats.damage;
+    for (let jump = 0; jump < 2 + tower.level && current; jump++) {
+      state.beams.push({
+        x1: from.x, y1: from.y, x2: current.x, y2: current.y,
+        color: spec.color, life: 0.18, maxLife: 0.18, width: 0.055 - jump * 0.008,
+        jagged: true
+      });
+      damageEnemy(current, damage, spec.season, tower);
+      burst(current.x, current.y, spec.color, 6, 0.04);
+      hit.add(current);
+      from = { x: current.x, y: current.y };
+      let next = null;
+      let nearest = 1.75;
+      for (const enemy of state.enemies) {
+        if (hit.has(enemy) || enemy.dead || enemy.escaped) continue;
+        const d = dist(from.x, from.y, enemy.x, enemy.y);
+        if (d < nearest) { nearest = d; next = enemy; }
+      }
+      current = next;
+      damage *= 0.68;
+    }
+    sound("zap");
+    return;
+  }
+
+  state.projectiles.push({
+    x: center.x + Math.cos(tower.angle) * 0.28,
+    y: center.y + Math.sin(tower.angle) * 0.28,
+    target,
+    lastX: target.x,
+    lastY: target.y,
+    speed: spec.projectileSpeed,
+    damage: stats.damage,
+    splash: stats.splash,
+    season: spec.season,
+    type: spec.id,
+    color: spec.color,
+    tower,
+    done: false,
+    arc: spec.id === "mortar" ? 0 : 0,
+    age: 0
+  });
+  if (spec.id === "slinger" && Math.random() < 0.45) sound("shoot");
+  if (spec.id === "mortar") sound("boom");
+}
+
+function updateProjectiles(dt) {
+  for (const projectile of state.projectiles) {
+    if (projectile.done) continue;
+    projectile.age += dt;
+    if (projectile.target && !projectile.target.dead && !projectile.target.escaped) {
+      projectile.lastX = projectile.target.x;
+      projectile.lastY = projectile.target.y;
+    }
+    const dx = projectile.lastX - projectile.x;
+    const dy = projectile.lastY - projectile.y;
+    const remaining = Math.hypot(dx, dy);
+    const step = projectile.speed * dt;
+    if (remaining <= Math.max(step, 0.12)) {
+      projectile.x = projectile.lastX;
+      projectile.y = projectile.lastY;
+      impactProjectile(projectile);
+      projectile.done = true;
+    } else {
+      projectile.x += dx / remaining * step;
+      projectile.y += dy / remaining * step;
+      if (projectile.type === "mortar" && Math.random() < 0.75) {
+        state.particles.push({ x: projectile.x, y: projectile.y, vx: 0, vy: 0.12, life: 0.32, maxLife: 0.32, size: 0.045, color: "#ffcc80", gravity: 0, shape: "circle", spin: 0 });
+      }
+    }
+  }
+}
+
+function impactProjectile(projectile) {
+  const spec = TOWERS.find(t => t.id === projectile.type);
+  if (projectile.splash > 0) {
+    burst(projectile.x, projectile.y, projectile.color, projectile.type === "mortar" ? 24 : 13, 0.055);
+    state.beams.push({ ring: true, x: projectile.x, y: projectile.y, radius: projectile.splash, color: projectile.color, life: 0.28, maxLife: 0.28, width: 0.045 });
+    for (const enemy of [...state.enemies]) {
+      if (enemy.dead || enemy.escaped) continue;
+      const d = dist(projectile.x, projectile.y, enemy.x, enemy.y);
+      if (d <= projectile.splash + enemy.radius) {
+        const falloff = projectile.type === "mortar" ? clamp(1.08 - d / (projectile.splash * 1.55), 0.45, 1) : 1;
+        damageEnemy(enemy, projectile.damage * falloff, projectile.season, projectile.tower);
+        if (projectile.type === "frostcap") {
+          enemy.slowTimer = Math.max(enemy.slowTimer, 1.65 + projectile.tower.level * 0.28);
+          enemy.slowFactor = Math.min(enemy.slowFactor, 0.52 - projectile.tower.level * 0.045);
+        }
+      }
+    }
+    if (projectile.type === "mortar") {
+      state.shake = Math.max(state.shake, 0.12);
+      sound("boom");
+    }
+  } else if (projectile.target && !projectile.target.dead && !projectile.target.escaped) {
+    damageEnemy(projectile.target, projectile.damage, projectile.season, projectile.tower);
+    burst(projectile.x, projectile.y, spec ? spec.color : "#ffffff", 5, 0.035);
+  }
+}
+
+function updateParticles(dt) {
+  for (const particle of state.particles) {
+    particle.life -= dt;
+    particle.x += particle.vx * dt;
+    particle.y += particle.vy * dt;
+    particle.vy += (particle.gravity || 0) * dt;
+    particle.spin += dt * 4;
+  }
+  state.particles = state.particles.filter(p => p.life > 0);
+  for (const floater of state.floaters) {
+    floater.life -= dt;
+    floater.y -= dt * 0.42;
+  }
+  state.floaters = state.floaters.filter(f => f.life > 0);
+}
+
+function roundedRect(x, y, w, h, r) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+function panelBox(x, y, w, h, fill = "rgba(16, 28, 22, 0.88)", stroke = "rgba(255,255,255,0.13)", radius = 16) {
+  roundedRect(x, y, w, h, radius);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+}
+
+function drawText(text, x, y, size = 14, color = "#f4fff4", weight = 600, align = "left", alpha = 1) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  ctx.font = weight + " " + size + "px Inter, ui-sans-serif, system-ui, sans-serif";
+  ctx.textAlign = align;
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+function wrapText(text, x, y, maxWidth, lineHeight, size = 12, color = "#d9ead9", weight = 500, align = "left", maxLines = 3) {
+  ctx.save();
+  ctx.font = weight + " " + size + "px Inter, ui-sans-serif, system-ui, sans-serif";
+  const words = String(text).split(/\s+/);
+  const lines = [];
+  let line = "";
+  for (const word of words) {
+    const test = line ? line + " " + word : word;
+    if (ctx.measureText(test).width > maxWidth && line) {
+      lines.push(line);
+      line = word;
+      if (lines.length >= maxLines) break;
+    } else line = test;
+  }
+  if (line && lines.length < maxLines) lines.push(line);
+  ctx.restore();
+  lines.forEach((lineText, i) => drawText(lineText, x, y + i * lineHeight, size, color, weight, align));
+  return lines.length;
+}
+
+function addButton(id, x, y, w, h, label, options = {}) {
+  const hovered = mouse.x >= x && mouse.x <= x + w && mouse.y >= y && mouse.y <= y + h;
+  const disabled = !!options.disabled;
+  const primary = !!options.primary;
+  const danger = !!options.danger;
+  const selected = !!options.selected;
+  buttons.push({ id, x, y, w, h, disabled, data: options.data });
+
+  ctx.save();
+  if (options.shadow !== false) {
+    ctx.shadowColor = "rgba(0,0,0,0.35)";
+    ctx.shadowBlur = hovered && !disabled ? 14 : 7;
+    ctx.shadowOffsetY = 3;
+  }
+  roundedRect(x, y, w, h, options.radius ?? 12);
+  let fill = options.fill;
+  if (!fill) {
+    if (disabled) fill = "rgba(80, 92, 84, 0.55)";
+    else if (primary) fill = hovered ? "#8ee63f" : "#65b92e";
+    else if (danger) fill = hovered ? "#b94a48" : "#8f3434";
+    else if (selected) fill = "rgba(126, 231, 135, 0.28)";
+    else fill = hovered ? "rgba(255,255,255,0.18)" : "rgba(255,255,255,0.09)";
+  }
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = selected ? "#a7f3a0" : primary ? "rgba(220,255,190,0.75)" : "rgba(255,255,255,0.18)";
+  ctx.lineWidth = selected ? 2 : 1;
+  ctx.stroke();
+  ctx.restore();
+
+  drawText(label, x + w / 2, y + h / 2 + 0.5, options.fontSize || 14, disabled ? "rgba(235,245,235,0.48)" : options.textColor || "#ffffff", options.weight || 800, "center");
+  return hovered;
+}
+
+function draw() {
+  buttons = [];
+  const season = SEASONS[state.season];
+  const gradient = ctx.createLinearGradient(0, 0, view.w, view.h);
+  gradient.addColorStop(0, season.sky);
+  gradient.addColorStop(0.55, "#101812");
+  gradient.addColorStop(1, "#0b100d");
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, view.w, view.h);
+
+  drawAmbientBackdrop();
+  ctx.save();
+  if (state.shake > 0) {
+    const amount = state.shake * 7;
+    ctx.translate((Math.random() - 0.5) * amount, (Math.random() - 0.5) * amount);
+  }
+  drawBoard();
+  ctx.restore();
+  drawPanel();
+  drawBoardOverlays();
+
+  if (state.mode === "title") drawTitle();
+  if (state.mode === "help") drawHelp();
+  if (state.mode === "won" || state.mode === "lost") drawEnd();
+  if (state.paused && state.mode === "playing") drawPause();
+}
+
+function drawAmbientBackdrop() {
+  ctx.save();
+  for (let i = 0; i < 70; i++) {
+    const x = (i * 173.3 + Math.sin(elapsed * 0.08 + i) * 18) % view.w;
+    const y = (i * 97.7 + elapsed * (3 + (i % 5))) % view.h;
+    ctx.globalAlpha = 0.05 + (i % 4) * 0.018;
+    ctx.fillStyle = SEASONS[state.season].color;
+    ctx.beginPath();
+    ctx.arc(x, y, 1.2 + (i % 3), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawBoard() {
+  const { boardX, boardY, boardW, boardH, cell } = view;
+  const season = SEASONS[state.season];
+
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.55)";
+  ctx.shadowBlur = 28;
+  ctx.shadowOffsetY = 10;
+  roundedRect(boardX - 7, boardY - 7, boardW + 14, boardH + 14, 22);
+  ctx.fillStyle = "#1b2a20";
+  ctx.fill();
+  ctx.restore();
+
+  roundedRect(boardX, boardY, boardW, boardH, 16);
+  ctx.save();
+  ctx.clip();
+
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      ctx.fillStyle = (x + y) % 2 ? season.tileA : season.tileB;
+      ctx.fillRect(boardX + x * cell, boardY + y * cell, cell + 1, cell + 1);
+      const glow = ctx.createRadialGradient(boardX + (x + 0.5) * cell, boardY + (y + 0.5) * cell, 0, boardX + (x + 0.5) * cell, boardY + (y + 0.5) * cell, cell * 0.72);
+      glow.addColorStop(0, "rgba(255,255,255,0.045)");
+      glow.addColorStop(1, "rgba(0,0,0,0.08)");
+      ctx.fillStyle = glow;
+      ctx.fillRect(boardX + x * cell, boardY + y * cell, cell, cell);
+    }
+  }
+
+  drawPath();
+  drawDecor();
+  drawPortalAndCore();
+  drawPlacementPreview();
+
+  const sortedTowers = [...state.towers].sort((a, b) => a.gy - b.gy);
+  for (const tower of sortedTowers) drawTower(tower);
+  const sortedEnemies = [...state.enemies].sort((a, b) => a.y - b.y);
+  for (const enemy of sortedEnemies) drawEnemy(enemy);
+  drawProjectiles();
+  drawBeams();
+  drawParticles();
+  drawFloaters();
+
+  ctx.strokeStyle = "rgba(255,255,255,0.055)";
+  ctx.lineWidth = 1;
+  for (let x = 1; x < COLS; x++) {
+    ctx.beginPath(); ctx.moveTo(boardX + x * cell, boardY); ctx.lineTo(boardX + x * cell, boardY + boardH); ctx.stroke();
+  }
+  for (let y = 1; y < ROWS; y++) {
+    ctx.beginPath(); ctx.moveTo(boardX, boardY + y * cell); ctx.lineTo(boardX + boardW, boardY + y * cell); ctx.stroke();
+  }
+
+  const vignette = ctx.createRadialGradient(boardX + boardW / 2, boardY + boardH / 2, boardH * 0.25, boardX + boardW / 2, boardY + boardH / 2, boardW * 0.72);
+  vignette.addColorStop(0, "rgba(0,0,0,0)");
+  vignette.addColorStop(1, "rgba(0,0,0,0.24)");
+  ctx.fillStyle = vignette;
+  ctx.fillRect(boardX, boardY, boardW, boardH);
+  ctx.restore();
+
+  roundedRect(boardX, boardY, boardW, boardH, 16);
+  ctx.strokeStyle = "rgba(255,255,255,0.16)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+}
+
+function pathScreenPoints() {
+  return PATH_POINTS.map(([x, y]) => toScreen(x, y));
+}
+
+function drawPath() {
+  const points = pathScreenPoints();
+  const cell = view.cell;
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  ctx.beginPath();
+  points.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+  ctx.strokeStyle = "rgba(0,0,0,0.28)";
+  ctx.lineWidth = cell * 0.82;
+  ctx.stroke();
+
+  ctx.beginPath();
+  points.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+  const road = ctx.createLinearGradient(view.boardX, view.boardY, view.boardX + view.boardW, view.boardY + view.boardH);
+  road.addColorStop(0, "#8a6a48");
+  road.addColorStop(0.5, "#a07a50");
+  road.addColorStop(1, "#7c5c3e");
+  ctx.strokeStyle = road;
+  ctx.lineWidth = cell * 0.72;
+  ctx.stroke();
+
+  ctx.beginPath();
+  points.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+  ctx.strokeStyle = "rgba(255,235,190,0.22)";
+  ctx.lineWidth = Math.max(2, cell * 0.055);
+  ctx.setLineDash([cell * 0.22, cell * 0.2]);
+  ctx.lineDashOffset = -elapsed * cell * 0.35;
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  for (let i = 0; i < 90; i++) {
+    const segment = i % (points.length - 1);
+    const t = ((i * 37) % 100) / 100;
+    const x = lerp(points[segment].x, points[segment + 1].x, t) + Math.sin(i * 12.9898) * cell * 0.22;
+    const y = lerp(points[segment].y, points[segment + 1].y, t) + Math.cos(i * 78.233) * cell * 0.22;
+    ctx.fillStyle = i % 3 ? "rgba(70,45,25,0.18)" : "rgba(255,230,180,0.16)";
+    ctx.beginPath();
+    ctx.ellipse(x, y, cell * (0.035 + (i % 4) * 0.012), cell * 0.025, i, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawDecor() {
+  const season = SEASONS[state.season];
+  for (const item of decor) {
+    if (towerAt(Math.floor(item.x), Math.floor(item.y))) continue;
+    const p = toScreen(item.x, item.y);
+    const s = view.cell * 0.11 * item.size;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    if (item.kind === "flower") {
+      ctx.strokeStyle = "rgba(30,80,38,0.75)";
+      ctx.lineWidth = Math.max(1, s * 0.16);
+      ctx.beginPath(); ctx.moveTo(0, s); ctx.quadraticCurveTo(Math.sin(elapsed * 1.4 + item.phase) * s * 0.25, 0, 0, -s * 0.45); ctx.stroke();
+      for (let i = 0; i < 5; i++) {
+        const a = i / 5 * Math.PI * 2 + item.phase;
+        ctx.fillStyle = season.color;
+        ctx.globalAlpha = 0.78;
+        ctx.beginPath();
+        ctx.ellipse(Math.cos(a) * s * 0.48, -s * 0.55 + Math.sin(a) * s * 0.48, s * 0.42, s * 0.24, a, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = "#fff2a8";
+      ctx.beginPath(); ctx.arc(0, -s * 0.55, s * 0.28, 0, Math.PI * 2); ctx.fill();
+    } else if (item.kind === "grass") {
+      ctx.strokeStyle = "rgba(180,255,170,0.38)";
+      ctx.lineWidth = Math.max(1, s * 0.13);
+      for (let i = -2; i <= 2; i++) {
+        ctx.beginPath();
+        ctx.moveTo(i * s * 0.22, s * 0.65);
+        ctx.quadraticCurveTo(i * s * 0.3 + Math.sin(elapsed * 1.7 + item.phase + i) * s * 0.18, 0, i * s * 0.42, -s * (0.55 + Math.abs(i) * 0.08));
+        ctx.stroke();
+      }
+    } else {
+      ctx.fillStyle = "rgba(210,220,205,0.28)";
+      ctx.beginPath();
+      ctx.ellipse(0, 0, s * 0.72, s * 0.42, item.phase, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,0.16)";
+      ctx.beginPath();
+      ctx.ellipse(-s * 0.18, -s * 0.13, s * 0.34, s * 0.16, item.phase, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+function drawPortalAndCore() {
+  const cell = view.cell;
+  const portal = toScreen(0.08, 1.5);
+  ctx.save();
+  ctx.translate(portal.x, portal.y);
+  for (let i = 0; i < 4; i++) {
+    ctx.beginPath();
+    ctx.arc(0, 0, cell * (0.18 + i * 0.09), elapsed * (1.4 + i * 0.25) + i, elapsed * (1.4 + i * 0.25) + i + Math.PI * 1.35);
+    ctx.strokeStyle = i % 2 ? "rgba(255,112,67,0.75)" : "rgba(186,104,200,0.75)";
+    ctx.lineWidth = Math.max(2, cell * 0.045);
+    ctx.stroke();
+  }
+  const portalGlow = ctx.createRadialGradient(0, 0, 0, 0, 0, cell * 0.48);
+  portalGlow.addColorStop(0, "rgba(255,138,101,0.8)");
+  portalGlow.addColorStop(0.45, "rgba(126,87,194,0.42)");
+  portalGlow.addColorStop(1, "rgba(126,87,194,0)");
+  ctx.fillStyle = portalGlow;
+  ctx.beginPath(); ctx.arc(0, 0, cell * 0.48, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+
+  const core = toScreen(11.58, 6.5);
+  ctx.save();
+  ctx.translate(core.x, core.y);
+  const pulse = 1 + Math.sin(elapsed * 2.4) * 0.045 + state.coreFlash * 0.16;
+  ctx.scale(pulse, pulse);
+  const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, cell * 0.78);
+  glow.addColorStop(0, state.coreFlash > 0.2 ? "rgba(255,82,82,0.72)" : "rgba(126,231,135,0.55)");
+  glow.addColorStop(1, "rgba(126,231,135,0)");
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(0, 0, cell * 0.78, 0, Math.PI * 2); ctx.fill();
+
+  ctx.strokeStyle = "#4e342e";
+  ctx.lineWidth = cell * 0.13;
+  ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(0, cell * 0.42); ctx.quadraticCurveTo(-cell * 0.08, 0, 0, -cell * 0.34); ctx.stroke();
+  ctx.lineWidth = cell * 0.07;
+  ctx.beginPath(); ctx.moveTo(0, -cell * 0.08); ctx.quadraticCurveTo(-cell * 0.34, -cell * 0.25, -cell * 0.42, -cell * 0.48); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(0, -cell * 0.18); ctx.quadraticCurveTo(cell * 0.3, -cell * 0.34, cell * 0.38, -cell * 0.58); ctx.stroke();
+
+  for (let i = 0; i < 9; i++) {
+    const a = i / 9 * Math.PI * 2 + Math.sin(elapsed + i) * 0.05;
+    const x = Math.cos(a) * cell * 0.34;
+    const y = -cell * 0.48 + Math.sin(a) * cell * 0.25;
+    ctx.fillStyle = i % 2 ? "#57a773" : "#7ee787";
+    ctx.beginPath();
+    ctx.ellipse(x, y, cell * 0.23, cell * 0.14, a, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = state.coreFlash > 0.2 ? "#ff5252" : "#d8ffd0";
+  ctx.shadowColor = state.coreFlash > 0.2 ? "#ff5252" : "#7ee787";
+  ctx.shadowBlur = cell * 0.22;
+  ctx.beginPath();
+  ctx.moveTo(0, -cell * 0.18);
+  ctx.bezierCurveTo(cell * 0.28, -cell * 0.42, cell * 0.42, -cell * 0.05, 0, cell * 0.28);
+  ctx.bezierCurveTo(-cell * 0.42, -cell * 0.05, -cell * 0.28, -cell * 0.42, 0, -cell * 0.18);
+  ctx.fill();
+  ctx.restore();
+
+  const hpW = cell * 0.92;
+  const hpX = core.x - hpW / 2;
+  const hpY = core.y + cell * 0.48;
+  roundedRect(hpX, hpY, hpW, Math.max(5, cell * 0.075), 99);
+  ctx.fillStyle = "rgba(0,0,0,0.55)"; ctx.fill();
+  roundedRect(hpX, hpY, hpW * clamp(state.core / state.maxCore, 0, 1), Math.max(5, cell * 0.075), 99);
+  ctx.fillStyle = state.core > 6 ? "#7ee787" : "#ff5252"; ctx.fill();
+}
+
+function drawPlacementPreview() {
+  if (state.mode !== "playing" || state.paused) return;
+  const cellPos = state.hover || state.cursor;
+  if (!cellPos) return;
+  const { x: gx, y: gy } = cellPos;
+  if (gx < 0 || gx >= COLS || gy < 0 || gy >= ROWS) return;
+  const center = toScreen(gx + 0.5, gy + 0.5);
+  const existing = towerAt(gx, gy);
+  const spec = TOWERS[state.selectedBuild];
+  const valid = canPlant(gx, gy) && state.gears >= spec.cost;
+
+  if (!existing) {
+    const stats = towerStats({ type: state.selectedBuild, level: 1 });
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(center.x, center.y, stats.range * view.cell, 0, Math.PI * 2);
+    ctx.fillStyle = valid ? "rgba(126,231,135,0.09)" : "rgba(255,82,82,0.08)";
+    ctx.fill();
+    ctx.strokeStyle = valid ? "rgba(167,243,160,0.55)" : "rgba(255,138,128,0.55)";
+    ctx.setLineDash([7, 7]);
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+    drawTower({ gx, gy, type: state.selectedBuild, level: 1, angle: -Math.PI / 2, flash: 0, recoil: 0, born: elapsed - 1 }, 0.58);
+  }
+
+  roundedRect(view.boardX + gx * view.cell + 3, view.boardY + gy * view.cell + 3, view.cell - 6, view.cell - 6, 10);
+  ctx.strokeStyle = existing ? "#ffffff" : valid ? "#a7f3a0" : "#ff8a80";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+function drawGear(x, y, radius, teeth, rotation, color, holeColor = "#263238") {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rotation);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < teeth; i++) {
+    const a = i / teeth * Math.PI * 2;
+    const a2 = a + Math.PI / teeth * 0.48;
+    const a3 = a + Math.PI / teeth;
+    const a4 = a + Math.PI / teeth * 1.52;
+    const outer = radius;
+    const inner = radius * 0.78;
+    if (i === 0) ctx.moveTo(Math.cos(a) * inner, Math.sin(a) * inner);
+    else ctx.lineTo(Math.cos(a) * inner, Math.sin(a) * inner);
+    ctx.lineTo(Math.cos(a2) * outer, Math.sin(a2) * outer);
+    ctx.lineTo(Math.cos(a3) * outer, Math.sin(a3) * outer);
+    ctx.lineTo(Math.cos(a4) * inner, Math.sin(a4) * inner);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = holeColor;
+  ctx.beginPath(); ctx.arc(0, 0, radius * 0.34, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+function drawTower(tower, alpha = 1) {
+  const spec = TOWERS[tower.type];
+  const stats = towerStats(tower);
+  const center = toScreen(tower.gx + 0.5, tower.gy + 0.5);
+  const cell = view.cell;
+  const age = clamp((elapsed - tower.born) * 3.2, 0, 1);
+  const pop = 0.55 + 0.45 * (1 - Math.pow(1 - age, 3));
+  const bloomScale = stats.relation === 0 ? 1.14 + Math.sin(elapsed * 3 + tower.gx) * 0.035 : stats.relation === 2 ? 0.88 : 1;
+  const scale = pop * bloomScale * (1 + tower.level * 0.055);
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(center.x, center.y + cell * 0.08);
+  ctx.fillStyle = "rgba(0,0,0,0.28)";
+  ctx.beginPath(); ctx.ellipse(0, cell * 0.3, cell * 0.34 * scale, cell * 0.13 * scale, 0, 0, Math.PI * 2); ctx.fill();
+
+  ctx.fillStyle = "#5d4037";
+  ctx.beginPath(); ctx.ellipse(0, cell * 0.24, cell * 0.34 * scale, cell * 0.17 * scale, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#795548";
+  ctx.beginPath(); ctx.ellipse(0, cell * 0.18, cell * 0.3 * scale, cell * 0.14 * scale, 0, 0, Math.PI * 2); ctx.fill();
+
+  ctx.strokeStyle = "#2e7d32";
+  ctx.lineWidth = cell * 0.075 * scale;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(0, cell * 0.22);
+  ctx.quadraticCurveTo(Math.sin(elapsed * 1.6 + tower.gx * 1.7 + tower.gy) * cell * 0.045, 0, 0, -cell * 0.2 * scale);
+  ctx.stroke();
+
+  drawGear(0, cell * 0.12, cell * 0.24 * scale, 9, elapsed * (stats.relation === 0 ? 1.5 : 0.65) + tower.gx, "#bcaaa4", "#37474f");
+  drawGear(-cell * 0.2 * scale, cell * 0.2, cell * 0.13 * scale, 7, -elapsed * 1.2, "#90a4ae", "#263238");
+  drawGear(cell * 0.2 * scale, cell * 0.2, cell * 0.13 * scale, 7, -elapsed * 1.2 + 0.4, "#90a4ae", "#263238");
+
+  ctx.translate(0, -cell * 0.22 * scale);
+  const petalCount = spec.id === "mortar" ? 8 : spec.id === "frostcap" ? 6 : spec.id === "dynamo" ? 7 : 5;
+  for (let i = 0; i < petalCount; i++) {
+    const a = i / petalCount * Math.PI * 2 + elapsed * 0.18;
+    ctx.save();
+    ctx.rotate(a);
+    ctx.fillStyle = spec.color;
+    ctx.globalAlpha = alpha * (stats.relation === 2 ? 0.72 : 0.96);
+    ctx.beginPath();
+    ctx.ellipse(cell * 0.24 * scale, 0, cell * 0.24 * scale, cell * 0.115 * scale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,0.28)";
+    ctx.beginPath();
+    ctx.ellipse(cell * 0.27 * scale, -cell * 0.035 * scale, cell * 0.13 * scale, cell * 0.045 * scale, -0.25, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.globalAlpha = alpha;
+  const headGradient = ctx.createRadialGradient(-cell * 0.08, -cell * 0.1, 0, 0, 0, cell * 0.28 * scale);
+  headGradient.addColorStop(0, "#ffffff");
+  headGradient.addColorStop(0.35, spec.accent);
+  headGradient.addColorStop(1, spec.color);
+  ctx.fillStyle = headGradient;
+  ctx.beginPath(); ctx.arc(0, 0, cell * 0.235 * scale, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = "rgba(38,50,56,0.45)";
+  ctx.lineWidth = Math.max(1, cell * 0.018);
+  ctx.stroke();
+
+  ctx.save();
+  ctx.rotate(tower.angle);
+  ctx.translate(-tower.recoil * cell * 0.035, 0);
+  ctx.fillStyle = "#37474f";
+  if (spec.id === "mortar") {
+    roundedRect(cell * 0.08, -cell * 0.11 * scale, cell * 0.34 * scale, cell * 0.22 * scale, cell * 0.07);
+    ctx.fill();
+    ctx.fillStyle = "#263238";
+    ctx.beginPath(); ctx.ellipse(cell * 0.42 * scale, 0, cell * 0.055 * scale, cell * 0.09 * scale, 0, 0, Math.PI * 2); ctx.fill();
+  } else if (spec.id === "frostcap") {
+    for (let i = -1; i <= 1; i++) {
+      roundedRect(cell * 0.12, i * cell * 0.09 * scale - cell * 0.032, cell * 0.27 * scale, cell * 0.064 * scale, cell * 0.03);
+      ctx.fill();
+    }
+  } else if (spec.id === "dynamo") {
+    ctx.strokeStyle = "#4e342e";
+    ctx.lineWidth = cell * 0.055 * scale;
+    ctx.beginPath(); ctx.moveTo(cell * 0.08, 0); ctx.lineTo(cell * 0.38 * scale, -cell * 0.13 * scale); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cell * 0.08, 0); ctx.lineTo(cell * 0.38 * scale, cell * 0.13 * scale); ctx.stroke();
+    ctx.fillStyle = "#fff3e0";
+    ctx.beginPath(); ctx.arc(cell * 0.4 * scale, -cell * 0.13 * scale, cell * 0.055 * scale, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(cell * 0.4 * scale, cell * 0.13 * scale, cell * 0.055 * scale, 0, Math.PI * 2); ctx.fill();
+  } else {
+    roundedRect(cell * 0.1, -cell * 0.055 * scale, cell * 0.32 * scale, cell * 0.11 * scale, cell * 0.045);
+    ctx.fill();
+    ctx.fillStyle = "#263238";
+    ctx.beginPath(); ctx.arc(cell * 0.42 * scale, 0, cell * 0.055 * scale, 0, Math.PI * 2); ctx.fill();
+  }
+  if (tower.flash > 0) {
+    ctx.globalAlpha = alpha * clamp(tower.flash * 6, 0, 1);
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath(); ctx.arc(cell * 0.46 * scale, 0, cell * 0.11 * scale, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+
+  ctx.fillStyle = "#263238";
+  ctx.beginPath(); ctx.arc(-cell * 0.07 * scale, -cell * 0.035 * scale, cell * 0.028 * scale, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cell * 0.07 * scale, -cell * 0.035 * scale, cell * 0.028 * scale, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = "#263238";
+  ctx.lineWidth = Math.max(1, cell * 0.018);
+  ctx.beginPath(); ctx.arc(0, cell * 0.035 * scale, cell * 0.07 * scale, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+
+  for (let i = 0; i < tower.level; i++) {
+    ctx.fillStyle = "#ffd166";
+    ctx.strokeStyle = "rgba(0,0,0,0.35)";
+    const px = (i - (tower.level - 1) / 2) * cell * 0.13;
+    ctx.beginPath(); ctx.arc(px, cell * 0.43, cell * 0.045, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  }
+  ctx.restore();
+
+  if (state.selectedTower === tower && alpha === 1) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(center.x, center.y, stats.range * view.cell, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255,255,255,0.055)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.72)";
+    ctx.setLineDash([8, 7]);
+    ctx.lineDashOffset = -elapsed * 18;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawEnemy(enemy) {
+  const spec = ENEMIES[enemy.type];
+  const p = toScreen(enemy.x, enemy.y);
+  const cell = view.cell;
+  const r = enemy.radius * cell;
+  const bob = Math.sin(enemy.wobble) * cell * (enemy.type === "wasp" ? 0.075 : 0.025);
+  const facing = enemy.waypoint < PATH_POINTS.length
+    ? Math.atan2(PATH_POINTS[enemy.waypoint][1] - enemy.y, PATH_POINTS[enemy.waypoint][0] - enemy.x)
+    : 0;
+
+  ctx.save();
+  ctx.translate(p.x, p.y + cell * 0.18);
+  ctx.fillStyle = "rgba(0,0,0,0.3)";
+  ctx.beginPath(); ctx.ellipse(0, r * 0.72, r * 0.95, r * 0.34, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.translate(0, bob - cell * 0.18);
+  ctx.rotate(clamp(Math.sin(facing) * 0.12, -0.12, 0.12));
+
+  if (enemy.slowTimer > 0) {
+    ctx.strokeStyle = "rgba(155,231,255,0.85)";
+    ctx.lineWidth = Math.max(1.5, cell * 0.025);
+    ctx.beginPath(); ctx.arc(0, 0, r * 1.22, elapsed * 2, elapsed * 2 + Math.PI * 1.45); ctx.stroke();
+  }
+
+  const body = enemy.flash > 0 ? "#ffffff" : spec.color;
+  const dark = spec.dark;
+
+  if (enemy.type === "mite") {
+    ctx.strokeStyle = dark;
+    ctx.lineWidth = Math.max(1.5, r * 0.13);
+    ctx.lineCap = "round";
+    for (let side = -1; side <= 1; side += 2) {
+      for (let i = 0; i < 3; i++) {
+        const legSwing = Math.sin(enemy.wobble * 1.7 + i * 1.7 + side) * r * 0.18;
+        ctx.beginPath();
+        ctx.moveTo(side * r * 0.55, -r * 0.25 + i * r * 0.32);
+        ctx.lineTo(side * r * 1.15, -r * 0.1 + i * r * 0.38 + legSwing);
+        ctx.stroke();
+      }
+    }
+    ctx.fillStyle = body;
+    ctx.beginPath(); ctx.ellipse(0, 0, r * 0.82, r * 0.68, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = dark;
+    ctx.beginPath(); ctx.ellipse(0, -r * 0.08, r * 0.48, r * 0.42, 0, 0, Math.PI * 2); ctx.fill();
+    drawGear(0, -r * 0.08, r * 0.34, 7, elapsed * 2.4, "#ffccbc", dark);
+  } else if (enemy.type === "beetle") {
+    ctx.fillStyle = dark;
+    for (let side = -1; side <= 1; side += 2) {
+      for (let i = 0; i < 3; i++) {
+        ctx.beginPath();
+        ctx.ellipse(side * r * 0.92, -r * 0.35 + i * r * 0.38, r * 0.28, r * 0.13, side * 0.55, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    const shell = ctx.createRadialGradient(-r * 0.3, -r * 0.45, 0, 0, 0, r * 1.15);
+    shell.addColorStop(0, enemy.flash > 0 ? "#ffffff" : "#bcaaa4");
+    shell.addColorStop(0.45, body);
+    shell.addColorStop(1, dark);
+    ctx.fillStyle = shell;
+    ctx.beginPath(); ctx.ellipse(0, 0, r * 0.92, r * 0.78, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "rgba(38,25,20,0.65)";
+    ctx.lineWidth = Math.max(1.5, r * 0.09);
+    ctx.beginPath(); ctx.moveTo(0, -r * 0.72); ctx.lineTo(0, r * 0.72); ctx.stroke();
+    for (let i = -1; i <= 1; i++) {
+      ctx.beginPath(); ctx.arc(0, i * r * 0.34, r * 0.68, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+    }
+    drawGear(0, -r * 0.1, r * 0.3, 8, -elapsed * 1.4, "#d7ccc8", dark);
+  } else if (enemy.type === "wasp") {
+    const flap = Math.sin(enemy.wobble * 2.2) * 0.45;
+    ctx.fillStyle = "rgba(225,245,255,0.72)";
+    for (let side = -1; side <= 1; side += 2) {
+      ctx.save();
+      ctx.rotate(side * (0.65 + flap));
+      ctx.beginPath(); ctx.ellipse(side * r * 0.72, -r * 0.45, r * 0.72, r * 0.28, side * -0.35, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+    ctx.fillStyle = body;
+    ctx.beginPath(); ctx.ellipse(0, 0, r * 0.62, r * 0.88, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = dark;
+    for (let i = -1; i <= 1; i++) {
+      ctx.beginPath(); ctx.ellipse(0, i * r * 0.34, r * 0.58, r * 0.13, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.18, r * 0.78); ctx.lineTo(0, r * 1.28); ctx.lineTo(r * 0.18, r * 0.78); ctx.closePath(); ctx.fill();
+    drawGear(0, -r * 0.52, r * 0.25, 7, elapsed * 3, "#fff8e1", dark);
+  } else if (enemy.type === "spore") {
+    ctx.fillStyle = "#ede7f6";
+    ctx.beginPath(); ctx.ellipse(0, r * 0.28, r * 0.48, r * 0.62, 0, 0, Math.PI * 2); ctx.fill();
+    const cap = ctx.createRadialGradient(-r * 0.3, -r * 0.55, 0, 0, -r * 0.25, r * 1.05);
+    cap.addColorStop(0, enemy.flash > 0 ? "#ffffff" : "#d1c4e9");
+    cap.addColorStop(0.5, body);
+    cap.addColorStop(1, dark);
+    ctx.fillStyle = cap;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.95, -r * 0.08);
+    ctx.quadraticCurveTo(0, -r * 1.25, r * 0.95, -r * 0.08);
+    ctx.quadraticCurveTo(0, r * 0.22, -r * 0.95, -r * 0.08);
+    ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,0.82)";
+    [[-0.42, -0.48, 0.16], [0.08, -0.72, 0.2], [0.48, -0.38, 0.13]].forEach(([x, y, s]) => {
+      ctx.beginPath(); ctx.arc(x * r, y * r, s * r, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.strokeStyle = "rgba(206,147,216,0.75)";
+    ctx.lineWidth = Math.max(1.5, r * 0.08);
+    ctx.beginPath(); ctx.arc(0, -r * 0.18, r * 1.08, elapsed * 1.8, elapsed * 1.8 + Math.PI * 1.25); ctx.stroke();
+  } else if (enemy.type === "brute" || enemy.type === "boss") {
+    const boss = enemy.type === "boss";
+    if (boss) {
+      ctx.fillStyle = "rgba(78,22,8,0.9)";
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.72, -r * 0.35);
+      ctx.quadraticCurveTo(-r * 1.25, r * 0.55, -r * 0.62, r * 1.05);
+      ctx.lineTo(r * 0.62, r * 1.05);
+      ctx.quadraticCurveTo(r * 1.25, r * 0.55, r * 0.72, -r * 0.35);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.fillStyle = dark;
+    ctx.beginPath(); ctx.ellipse(-r * 0.72, r * 0.18, r * 0.34, r * 0.62, 0.35, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(r * 0.72, r * 0.18, r * 0.34, r * 0.62, -0.35, 0, Math.PI * 2); ctx.fill();
+    const armor = ctx.createLinearGradient(-r, -r, r, r);
+    armor.addColorStop(0, enemy.flash > 0 ? "#ffffff" : "#ffab91");
+    armor.addColorStop(0.45, body);
+    armor.addColorStop(1, dark);
+    ctx.fillStyle = armor;
+    roundedRect(-r * 0.72, -r * 0.72, r * 1.44, r * 1.48, r * 0.34);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,224,178,0.55)";
+    ctx.lineWidth = Math.max(1.5, r * 0.07);
+    ctx.stroke();
+    drawGear(0, r * 0.05, r * (boss ? 0.46 : 0.38), boss ? 12 : 9, elapsed * (boss ? 1.1 : 1.7), "#ffe0b2", dark);
+    ctx.fillStyle = "#fff3e0";
+    ctx.beginPath(); ctx.arc(0, r * 0.05, r * 0.16, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = dark;
+    ctx.beginPath(); ctx.ellipse(0, -r * 0.78, r * 0.48, r * 0.36, 0, 0, Math.PI * 2); ctx.fill();
+    if (boss) {
+      ctx.fillStyle = "#ffd54f";
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.52, -r * 1.02);
+      ctx.lineTo(-r * 0.42, -r * 1.42); ctx.lineTo(-r * 0.18, -r * 1.12);
+      ctx.lineTo(0, -r * 1.52); ctx.lineTo(r * 0.2, -r * 1.12);
+      ctx.lineTo(r * 0.44, -r * 1.42); ctx.lineTo(r * 0.54, -r * 1.02);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = "#ef5350";
+      ctx.beginPath(); ctx.arc(0, -r * 1.08, r * 0.11, 0, Math.PI * 2); ctx.fill();
+    } else {
+      ctx.strokeStyle = "#ffe0b2";
+      ctx.lineWidth = r * 0.13;
+      ctx.lineCap = "round";
+      ctx.beginPath(); ctx.moveTo(-r * 0.38, -r * 0.92); ctx.quadraticCurveTo(-r * 0.72, -r * 1.12, -r * 0.82, -r * 0.78); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(r * 0.38, -r * 0.92); ctx.quadraticCurveTo(r * 0.72, -r * 1.12, r * 0.82, -r * 0.78); ctx.stroke();
+    }
+  }
+
+  if (enemy.type !== "spore") {
+    ctx.fillStyle = "#1b120d";
+    ctx.beginPath(); ctx.arc(-r * 0.22, -r * 0.28, Math.max(1.6, r * 0.09), 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(r * 0.22, -r * 0.28, Math.max(1.6, r * 0.09), 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#ff5252";
+    ctx.beginPath(); ctx.arc(-r * 0.22, -r * 0.28, Math.max(0.8, r * 0.04), 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(r * 0.22, -r * 0.28, Math.max(0.8, r * 0.04), 0, Math.PI * 2); ctx.fill();
+  } else {
+    ctx.fillStyle = "#311b92";
+    ctx.beginPath(); ctx.arc(-r * 0.18, r * 0.22, Math.max(1.5, r * 0.08), 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(r * 0.18, r * 0.22, Math.max(1.5, r * 0.08), 0, Math.PI * 2); ctx.fill();
+  }
+
+  const ward = SEASONS[enemy.season];
+  ctx.fillStyle = "rgba(10,16,12,0.82)";
+  ctx.strokeStyle = ward.color;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.arc(r * 0.78, -r * 0.82, Math.max(8, r * 0.34), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  drawText(ward.icon, r * 0.78, -r * 0.81, Math.max(9, r * 0.38), ward.color, 800, "center");
+  ctx.restore();
+
+  const hpW = Math.max(30, r * 1.75);
+  const hpH = enemy.type === "boss" ? 8 : 5;
+  const hpX = p.x - hpW / 2;
+  const hpY = p.y - r - (enemy.type === "boss" ? 24 : 15);
+  roundedRect(hpX, hpY, hpW, hpH, 99);
+  ctx.fillStyle = "rgba(0,0,0,0.62)"; ctx.fill();
+  const hpRatio = clamp(enemy.hp / enemy.maxHp, 0, 1);
+  roundedRect(hpX, hpY, hpW * hpRatio, hpH, 99);
+  ctx.fillStyle = hpRatio > 0.45 ? "#7ee787" : hpRatio > 0.2 ? "#ffd166" : "#ff5252"; ctx.fill();
+  if (enemy.type === "boss") drawText("THE RUSTBOUND KING", p.x, hpY - 11, 11, "#ffe0b2", 900, "center");
+}
+
+function drawProjectiles() {
+  for (const projectile of state.projectiles) {
+    const p = toScreen(projectile.x, projectile.y);
+    const cell = view.cell;
+    ctx.save();
+    ctx.shadowColor = projectile.color;
+    ctx.shadowBlur = cell * 0.16;
+    if (projectile.type === "mortar") {
+      const lift = Math.sin(clamp(projectile.age * 1.7, 0, Math.PI)) * cell * 0.28;
+      ctx.fillStyle = "rgba(0,0,0,0.28)";
+      ctx.beginPath(); ctx.ellipse(p.x, p.y + cell * 0.08, cell * 0.11, cell * 0.045, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.translate(0, -lift);
+      const gradient = ctx.createRadialGradient(-cell * 0.04, -cell * 0.05, 0, 0, 0, cell * 0.16);
+      gradient.addColorStop(0, "#ffffff"); gradient.addColorStop(0.4, "#ffd166"); gradient.addColorStop(1, "#e65100");
+      ctx.fillStyle = gradient;
+      ctx.beginPath(); ctx.arc(p.x, p.y, cell * 0.135, 0, Math.PI * 2); ctx.fill();
+    } else if (projectile.type === "frostcap") {
+      ctx.fillStyle = "rgba(155,231,255,0.82)";
+      ctx.beginPath(); ctx.arc(p.x, p.y, cell * 0.105, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      drawText("❄", p.x, p.y, cell * 0.16, "#ffffff", 800, "center");
+    } else {
+      drawGear(p.x, p.y, cell * 0.105, 7, elapsed * 11, projectile.color, "#263238");
+    }
+    ctx.restore();
+  }
+}
+
+function drawBeams() {
+  for (const beam of state.beams) {
+    const alpha = clamp(beam.life / beam.maxLife, 0, 1);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = beam.color;
+    ctx.shadowColor = beam.color;
+    ctx.shadowBlur = 12;
+    ctx.lineWidth = Math.max(1.5, (beam.width || 0.04) * view.cell);
+    ctx.lineCap = "round";
+    if (beam.ring) {
+      const p = toScreen(beam.x, beam.y);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, beam.radius * view.cell * (1.12 - alpha * 0.12), 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      const a = toScreen(beam.x1, beam.y1);
+      const b = toScreen(beam.x2, beam.y2);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      if (beam.jagged) {
+        const segments = 6;
+        for (let i = 1; i < segments; i++) {
+          const t = i / segments;
+          const jitter = (Math.random() - 0.5) * view.cell * 0.16;
+          const perpendicular = Math.atan2(b.y - a.y, b.x - a.x) + Math.PI / 2;
+          ctx.lineTo(lerp(a.x, b.x, t) + Math.cos(perpendicular) * jitter, lerp(a.y, b.y, t) + Math.sin(perpendicular) * jitter);
+        }
+      }
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(255,255,255,0.9)";
+      ctx.lineWidth = Math.max(1, (beam.width || 0.04) * view.cell * 0.38);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
+function drawParticles() {
+  for (const particle of state.particles) {
+    const p = toScreen(particle.x, particle.y);
+    const alpha = clamp(particle.life / particle.maxLife, 0, 1);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = particle.color;
+    ctx.translate(p.x, p.y);
+    ctx.rotate(particle.spin || 0);
+    const size = particle.size * view.cell;
+    if (particle.shape === "petal") {
+      ctx.beginPath(); ctx.ellipse(0, 0, size * 1.45, size * 0.72, 0, 0, Math.PI * 2); ctx.fill();
+    } else {
+      ctx.beginPath(); ctx.arc(0, 0, size, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+function drawFloaters() {
+  for (const floater of state.floaters) {
+    const p = toScreen(floater.x, floater.y);
+    const alpha = clamp(floater.life / floater.maxLife, 0, 1);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = "rgba(0,0,0,0.8)";
+    ctx.shadowBlur = 5;
+    drawText(floater.text, p.x, p.y, clamp(view.cell * 0.24, 13, 20), floater.color, 900, "center", alpha);
+    ctx.restore();
+  }
+}
+
+function drawPanel() {
+  const panelX = view.w - view.panelW;
+  const pad = 14;
+  const x = panelX + pad;
+  const w = view.panelW - pad * 2;
+  ctx.save();
+  const panelGradient = ctx.createLinearGradient(panelX, 0, view.w, view.h);
+  panelGradient.addColorStop(0, "rgba(24, 39, 30, 0.97)");
+  panelGradient.addColorStop(1, "rgba(10, 18, 14, 0.98)");
+  ctx.fillStyle = panelGradient;
+  ctx.fillRect(panelX, 0, view.panelW, view.h);
+  ctx.strokeStyle = "rgba(255,255,255,0.12)";
+  ctx.beginPath(); ctx.moveTo(panelX + 0.5, 0); ctx.lineTo(panelX + 0.5, view.h); ctx.stroke();
+  ctx.restore();
+
+  drawGear(x + 17, 27, 15, 9, elapsed * 0.7, "#ffd166", "#263238");
+  drawText("GEARBLOOM", x + 40, 23, 19, "#ffffff", 950, "left");
+  drawText("DEFENSE", x + 40, 43, 12, SEASONS[state.season].color, 900, "left");
+  drawText("Best " + best.score.toLocaleString(), x + w, 27, 11, "rgba(230,245,230,0.72)", 700, "right");
+
+  const statY = 58;
+  const statW = (w - 8) / 2;
+  const stats = [
+    ["⚙ Gears", state.gears.toLocaleString(), "#ffd166"],
+    ["♥ Core", state.core + " / " + state.maxCore, state.core > 6 ? "#7ee787" : "#ff8a80"],
+    ["🌊 Wave", Math.max(1, state.wave) + " / " + MAX_WAVE, "#9be7ff"],
+    ["★ Score", Math.floor(state.score).toLocaleString(), "#ffffff"]
+  ];
+  stats.forEach(([label, value, color], i) => {
+    const sx = x + (i % 2) * (statW + 8);
+    const sy = statY + Math.floor(i / 2) * 43;
+    panelBox(sx, sy, statW, 37, "rgba(255,255,255,0.065)", "rgba(255,255,255,0.09)", 11);
+    drawText(label, sx + 9, sy + 11, 10, "rgba(230,245,230,0.68)", 800, "left");
+    drawText(value, sx + 9, sy + 27, 15, color, 900, "left");
+  });
+
+  const seasonY = 150;
+  const season = SEASONS[state.season];
+  panelBox(x, seasonY, w, 62, "rgba(255,255,255,0.07)", season.color + "88", 14);
+  drawSeasonDial(x + 31, seasonY + 31, 24);
+  drawText(season.icon + " " + season.name, x + 64, seasonY + 19, 16, season.color, 950, "left");
+  const nextSeason = SEASONS[(state.season + 1) % 4];
+  drawText("Next: " + nextSeason.name + " in " + Math.ceil(state.seasonTimer) + "s", x + 64, seasonY + 39, 11, "rgba(235,248,235,0.78)", 650, "left");
+  addButton("season", x + w - 78, seasonY + 13, 66, 36, state.chronoCooldown > 0 ? state.chronoCooldown.toFixed(1) + "s" : "Turn ⟳", {
+    disabled: state.mode !== "playing" || state.chronoCooldown > 0,
+    fontSize: 12,
+    fill: state.chronoCooldown > 0 ? undefined : season.dark,
+    textColor: "#ffffff"
+  });
+
+  const buildLabelY = 228;
+  drawText("PLANT A FLOWER", x, buildLabelY, 11, "rgba(235,248,235,0.72)", 900, "left");
+  drawText("Keys 1–4", x + w, buildLabelY, 10, "rgba(235,248,235,0.52)", 650, "right");
+
+  const cardsTop = 240;
+  const infoH = view.h < 720 ? 76 : 96;
+  const actionY = view.h - 104;
+  const infoY = actionY - 10 - infoH;
+  const guideH = view.h >= 860 ? clamp(view.h - 760, 100, 420) : 0;
+  const cardsAvailable = Math.max(176, infoY - 12 - (guideH ? guideH + 10 : 0) - cardsTop);
+  const cardH = clamp((cardsAvailable - 18) / 4, 44, 118);
+  TOWERS.forEach((spec, i) => {
+    const y = cardsTop + i * (cardH + 6);
+    const selected = state.selectedBuild === i && !state.selectedTower;
+    const affordable = state.gears >= spec.cost;
+    buttons.push({ id: "build", x, y, w, h: cardH, disabled: state.mode !== "playing", data: i });
+    const hovered = mouse.x >= x && mouse.x <= x + w && mouse.y >= y && mouse.y <= y + cardH;
+    panelBox(x, y, w, cardH, selected ? "rgba(126,231,135,0.18)" : hovered ? "rgba(255,255,255,0.11)" : "rgba(255,255,255,0.065)", selected ? "#a7f3a0" : "rgba(255,255,255,0.1)", 13);
+    drawTowerIcon(spec, x + 29, y + cardH / 2, Math.min(25, cardH * 0.39));
+    drawText((i + 1) + ". " + spec.short, x + 58, y + 16, 14, "#ffffff", 900, "left");
+    drawText(spec.cost + " ⚙", x + w - 9, y + 16, 13, affordable ? "#ffd166" : "#ff8a80", 900, "right");
+    drawText(SEASONS[spec.season].icon + " " + SEASONS[spec.season].name, x + 58, y + 32, 10.5, SEASONS[spec.season].color, 850, "left");
+    if (cardH >= 58) wrapText(spec.blurb, x + 58, y + 46, w - 67, 12, 10.5, "rgba(230,245,230,0.72)", 550, "left", 2);
+  });
+
+  if (guideH) drawFieldGuide(x, cardsTop + 4 * (cardH + 6) + 4, w, guideH);
+  panelBox(x, infoY, w, infoH, "rgba(0,0,0,0.22)", "rgba(255,255,255,0.1)", 14);
+  if (state.selectedTower) {
+    const tower = state.selectedTower;
+    const spec = TOWERS[tower.type];
+    const stats = towerStats(tower);
+    drawText(spec.name + "  Lv " + tower.level, x + 11, infoY + 16, 13.5, "#ffffff", 900, "left");
+    drawText("Kills " + tower.kills, x + w - 11, infoY + 16, 11, "rgba(235,248,235,0.72)", 750, "right");
+    const bloomText = stats.relation === 0 ? "BLOOMING ×1.55" : stats.relation === 2 ? "Dormant ×0.72" : "Steady";
+    drawText("Damage " + Math.round(stats.damage) + " · Range " + stats.range.toFixed(1) + " · " + bloomText, x + 11, infoY + 36, 11, SEASONS[spec.season].color, 750, "left");
+    const cost = upgradeCost(tower);
+    addButton("upgrade", x + 10, infoY + infoH - 39, (w - 28) / 2, 30, Number.isFinite(cost) ? "Upgrade " + cost + " ⚙" : "Max level", {
+      disabled: state.mode !== "playing" || !Number.isFinite(cost) || state.gears < cost,
+      primary: true, fontSize: 12
+    });
+    addButton("sell", x + 18 + (w - 28) / 2, infoY + infoH - 39, (w - 28) / 2, 30, "Sell +" + Math.round(tower.totalSpent * 0.7), {
+      disabled: state.mode !== "playing", danger: true, fontSize: 12
+    });
+  } else {
+    const nextWave = Math.min(MAX_WAVE, state.wave + (state.waveActive ? 0 : 1));
+    drawText(state.waveActive ? "Wave " + state.wave + " in progress" : "Next: Wave " + nextWave, x + 11, infoY + 16, 13.5, "#ffffff", 900, "left");
+    wrapText(state.waveActive ? (state.spawnQueue.length + state.enemies.length) + " pests remain. Rotate seasons to break their wards." : wavePreview(nextWave), x + 11, infoY + 36, w - 22, 14, 11, "rgba(230,245,230,0.78)", 550, "left", 3);
+  }
+
+  if (state.mode === "playing" && !state.waveActive && state.wave < MAX_WAVE) {
+    const label = state.buildCountdown > 0
+      ? "Start Wave " + (state.wave + 1) + "  ·  " + Math.ceil(state.buildCountdown) + "s"
+      : "Start Wave " + (state.wave + 1) + "  ↵";
+    addButton("wave", x, actionY, w, 42, label, { primary: true, fontSize: 15 });
+  } else if (state.mode === "playing" && state.waveActive) {
+    const total = waveComposition(state.wave).length;
+    const remaining = state.spawnQueue.length + state.enemies.length;
+    panelBox(x, actionY, w, 42, "rgba(255,255,255,0.07)", "rgba(255,255,255,0.1)", 12);
+    drawText("Pests remaining  " + remaining + " / " + total, x + w / 2, actionY + 15, 12, "#ffffff", 850, "center");
+    roundedRect(x + 12, actionY + 28, w - 24, 6, 99);
+    ctx.fillStyle = "rgba(0,0,0,0.45)"; ctx.fill();
+    roundedRect(x + 12, actionY + 28, (w - 24) * clamp(1 - remaining / total, 0, 1), 6, 99);
+    ctx.fillStyle = SEASONS[state.season].color; ctx.fill();
+  } else {
+    addButton("wave", x, actionY, w, 42, state.mode === "title" ? "Start from the title card" : "Wave complete", { disabled: true, fontSize: 13 });
+  }
+
+  const smallY = view.h - 54;
+  const smallW = (w - 18) / 4;
+  addButton("pause", x, smallY, smallW, 38, state.paused ? "▶" : "Ⅱ", { fontSize: 15 });
+  addButton("speed", x + smallW + 6, smallY, smallW, 38, state.speed + "×", { fontSize: 14 });
+  addButton("help", x + (smallW + 6) * 2, smallY, smallW, 38, "?", { fontSize: 16 });
+  addButton("mute", x + (smallW + 6) * 3, smallY, smallW, 38, state.muted ? "🔇" : "🔊", { fontSize: 15 });
+}
+
+function drawFieldGuide(x, y, w, h) {
+  panelBox(x, y, w, h, "rgba(0,0,0,0.2)", "rgba(255,255,255,0.1)", 14);
+  drawText("FIELD GUIDE", x + 12, y + 18, 11, "rgba(235,248,235,0.72)", 900, "left");
+  drawText("Ward badge = resisted season", x + 12, y + 39, 12, "#ffffff", 800, "left");
+  wrapText("Hit a pest with the opposite season for +48% damage. Same-season hits deal 38% less.", x + 12, y + 58, w - 24, 15, 11, "rgba(230,245,230,0.78)", 550, "left", 3);
+
+  const rows = [
+    ["Rust Mite", "Fast, fragile, comes in swarms."],
+    ["Boiler Beetle", "Armored and slow. Mortars love it."],
+    ["Cinder Wasp", "Very fast. Frostcaps slow it down."],
+    ["Mender Spore", "Heals nearby pests. Focus it first."],
+    ["Foundry Brute", "Huge health, heavy Core damage."],
+    ["Rustbound King", "Wave 15. Save gears and rotate often."]
+  ];
+  const startY = y + 108;
+  const rowH = Math.max(28, Math.min(44, (h - 122) / rows.length));
+  rows.forEach(([name, body], i) => {
+    const ry = startY + i * rowH;
+    if (ry + rowH > y + h - 6) return;
+    drawGear(x + 18, ry + rowH / 2, 8, 7, elapsed * (i % 2 ? -1 : 1), ["#d96c47", "#8d6e63", "#f4c542", "#b388ff", "#ef5350", "#ff7043"][i], "#263238");
+    drawText(name, x + 34, ry + 11, 11.5, "#ffffff", 850, "left");
+    if (rowH >= 34) drawText(body, x + 34, ry + 27, 10.5, "rgba(230,245,230,0.68)", 550, "left");
+  });
+}
+
+function drawSeasonDial(cx, cy, radius) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  for (let i = 0; i < 4; i++) {
+    const start = -Math.PI / 2 + i * Math.PI / 2 + 0.05;
+    const end = start + Math.PI / 2 - 0.1;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, radius, start, end);
+    ctx.closePath();
+    ctx.fillStyle = SEASONS[i].color;
+    ctx.globalAlpha = i === state.season ? 1 : 0.34;
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "#102016";
+  ctx.beginPath(); ctx.arc(0, 0, radius * 0.43, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,0.65)";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(0, 0, radius, 0, Math.PI * 2); ctx.stroke();
+  const needleAngle = -Math.PI / 2 + state.season * Math.PI / 2 + Math.PI / 4;
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 2.5;
+  ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(Math.cos(needleAngle) * radius * 0.78, Math.sin(needleAngle) * radius * 0.78); ctx.stroke();
+  ctx.restore();
+}
+
+function drawTowerIcon(spec, cx, cy, radius) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  drawGear(0, radius * 0.42, radius * 0.55, 8, elapsed * 0.8, "#bcaaa4", "#37474f");
+  const petals = spec.id === "mortar" ? 8 : spec.id === "frostcap" ? 6 : spec.id === "dynamo" ? 7 : 5;
+  for (let i = 0; i < petals; i++) {
+    const a = i / petals * Math.PI * 2;
+    ctx.fillStyle = spec.color;
+    ctx.beginPath();
+    ctx.ellipse(Math.cos(a) * radius * 0.58, -radius * 0.18 + Math.sin(a) * radius * 0.58, radius * 0.48, radius * 0.25, a, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = spec.accent;
+  ctx.beginPath(); ctx.arc(0, -radius * 0.18, radius * 0.48, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#263238";
+  ctx.beginPath(); ctx.arc(-radius * 0.15, -radius * 0.25, radius * 0.07, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(radius * 0.15, -radius * 0.25, radius * 0.07, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+function drawBoardOverlays() {
+  const boardRight = view.boardX + view.boardW;
+  if (state.mode === "playing" && state.messageTimer > 0 && state.message) {
+    const maxW = Math.min(view.boardW - 36, 680);
+    ctx.save();
+    ctx.font = "650 14px Inter, ui-sans-serif, system-ui, sans-serif";
+    const textW = Math.min(maxW - 28, ctx.measureText(state.message).width);
+    const w = textW + 28;
+    const x = view.boardX + (view.boardW - w) / 2;
+    const y = view.boardY + 14;
+    panelBox(x, y, w, 38, "rgba(8,18,12,0.78)", "rgba(255,255,255,0.14)", 12);
+    drawText(state.message, x + w / 2, y + 19, 13.5, "#f4fff4", 700, "center");
+    ctx.restore();
+  }
+
+  if (state.bannerTimer > 0 && state.banner) {
+    const alpha = clamp(state.bannerTimer / 0.45, 0, 1);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = "rgba(0,0,0,0.75)";
+    ctx.shadowBlur = 18;
+    drawText(state.banner, view.boardX + view.boardW / 2, view.boardY + view.boardH * 0.22, clamp(view.cell * 0.58, 30, 54), "#ffffff", 950, "center", alpha);
+    ctx.restore();
+  }
+
+  if (state.mode === "playing") {
+    const hint = "Mouse plant · 1–4 flower · Space season · Enter wave · P pause";
+    drawText(hint, boardRight - 12, view.boardY + view.boardH - 16, 11, "rgba(255,255,255,0.58)", 650, "right");
+  }
+}
+
+function overlayBackdrop(alpha = 0.58) {
+  ctx.fillStyle = "rgba(4, 10, 7, " + alpha + ")";
+  ctx.fillRect(0, 0, view.w, view.h);
+}
+
+function drawTitle() {
+  overlayBackdrop(0.5);
+  const cardW = Math.min(790, view.w - view.panelW - 36);
+  const cardH = Math.min(590, view.h * 0.88);
+  const x = (view.w - view.panelW - cardW) / 2;
+  const y = (view.h - cardH) / 2;
+  panelBox(x, y, cardW, cardH, "rgba(13, 28, 20, 0.94)", "rgba(167,243,160,0.42)", 28);
+
+  drawGear(x + cardW / 2 - 150, y + 72, 34, 10, elapsed * 0.65, "#ffd166", "#263238");
+  drawGear(x + cardW / 2 + 150, y + 72, 34, 10, -elapsed * 0.65, "#7ee787", "#263238");
+  drawText("GEARBLOOM", x + cardW / 2, y + 62, clamp(cardW * 0.082, 42, 66), "#ffffff", 950, "center");
+  drawText("D E F E N S E", x + cardW / 2, y + 112, clamp(cardW * 0.032, 18, 27), SEASONS[state.season].color, 950, "center");
+  wrapText("Plant clockwork flowers. Turn the seasons. Stop the rust pests before they eat the Heartwood Core.", x + cardW / 2, y + 148, cardW - 110, 23, 16, "rgba(238,250,238,0.88)", 600, "center", 2);
+
+  const featureY = y + 205;
+  const featureW = (cardW - 72) / 3;
+  const features = [
+    ["✿  BLOOM", "Flowers deal 55% more damage in their own season."],
+    ["⟳  TURN", "Rotate Spring → Summer → Autumn → Winter with Space."],
+    ["◈  BREAK WARDS", "Each pest resists its ward season and fears the opposite."]
+  ];
+  features.forEach(([title, body], i) => {
+    const fx = x + 24 + i * (featureW + 12);
+    panelBox(fx, featureY, featureW, 92, "rgba(255,255,255,0.07)", "rgba(255,255,255,0.11)", 16);
+    drawText(title, fx + featureW / 2, featureY + 22, 13, SEASONS[i].color, 950, "center");
+    wrapText(body, fx + featureW / 2, featureY + 48, featureW - 24, 16, 12, "rgba(235,248,235,0.82)", 550, "center", 3);
+  });
+
+  drawText("15 waves · 4 flowers · upgrades · mender spores · one Rustbound King", x + cardW / 2, featureY + 122, 13, "rgba(235,248,235,0.74)", 750, "center");
+  const buttonW = Math.min(340, cardW - 120);
+  addButton("start", x + (cardW - buttonW) / 2, y + cardH - 142, buttonW, 58, "▶  Start Defense", { primary: true, fontSize: 20, radius: 16 });
+  addButton("help", x + (cardW - buttonW) / 2, y + cardH - 72, buttonW, 42, "How to play  ·  H", { fontSize: 15, radius: 13 });
+  if (best.score > 0) drawText("Best score " + best.score.toLocaleString() + " · Best wave " + best.wave + " · Wins " + best.wins, x + cardW / 2, y + cardH - 18, 11, "rgba(235,248,235,0.58)", 650, "center");
+}
+
+function drawHelp() {
+  overlayBackdrop(0.68);
+  const cardW = Math.min(850, view.w - view.panelW - 36);
+  const cardH = Math.min(650, view.h * 0.92);
+  const x = (view.w - view.panelW - cardW) / 2;
+  const y = (view.h - cardH) / 2;
+  panelBox(x, y, cardW, cardH, "rgba(13, 28, 20, 0.97)", "rgba(255,255,255,0.2)", 26);
+  drawText("How to play", x + 34, y + 42, 34, "#ffffff", 950, "left");
+  drawText("Defend the Heartwood Core for 15 waves.", x + 34, y + 76, 15, "rgba(235,248,235,0.78)", 600, "left");
+
+  const rows = [
+    ["Plant", "Choose a flower card or press 1–4, then click a green plot. Arrow keys + Enter also plant."],
+    ["Seasons", "The dial turns every 18 seconds. Press Space or Turn to rotate early. Matching flowers bloom; opposite-season flowers rest."],
+    ["Wards", "The badge over a pest is its ward. Same-season damage is reduced, opposite-season damage is amplified by 48%."],
+    ["Upgrade", "Click a planted flower, then Upgrade or press U. Level 3 is the maximum. X sells for 70% back."],
+    ["Waves", "Press Enter or Start Wave when ready. Early waves give you a short planting countdown."],
+    ["Controls", "P pause · F speed · H help · M mute · Esc close / deselect. Mouse and keyboard both work."]
+  ];
+  let rowY = y + 112;
+  const rowH = Math.min(62, (cardH - 205) / rows.length);
+  rows.forEach(([label, body], i) => {
+    panelBox(x + 28, rowY, cardW - 56, rowH - 8, i % 2 ? "rgba(255,255,255,0.045)" : "rgba(255,255,255,0.075)", "rgba(255,255,255,0.08)", 13);
+    drawText(label, x + 46, rowY + (rowH - 8) / 2, 14, SEASONS[i % 4].color, 950, "left");
+    wrapText(body, x + 142, rowY + 17, cardW - 188, 16, 12.5, "rgba(238,250,238,0.86)", 550, "left", 3);
+    rowY += rowH;
+  });
+
+  const buttonW = Math.min(320, cardW - 100);
+  addButton("close-help", x + (cardW - buttonW) / 2, y + cardH - 68, buttonW, 46, state.previousMode === "title" ? "Back" : "Back to the orchard", { primary: true, fontSize: 16 });
+}
+
+function drawPause() {
+  overlayBackdrop(0.42);
+  const w = 360;
+  const h = 220;
+  const x = (view.w - view.panelW - w) / 2;
+  const y = (view.h - h) / 2;
+  panelBox(x, y, w, h, "rgba(13,28,20,0.96)", "rgba(255,255,255,0.2)", 24);
+  drawText("Paused", x + w / 2, y + 58, 38, "#ffffff", 950, "center");
+  drawText("The gears hold their breath.", x + w / 2, y + 96, 14, "rgba(235,248,235,0.75)", 600, "center");
+  addButton("resume", x + 55, y + 126, w - 110, 50, "▶  Resume", { primary: true, fontSize: 17 });
+}
+
+function drawEnd() {
+  overlayBackdrop(0.58);
+  const won = state.mode === "won";
+  const cardW = Math.min(680, view.w - view.panelW - 36);
+  const cardH = Math.min(520, view.h * 0.86);
+  const x = (view.w - view.panelW - cardW) / 2;
+  const y = (view.h - cardH) / 2;
+  panelBox(x, y, cardW, cardH, "rgba(13,28,20,0.96)", won ? "rgba(126,231,135,0.55)" : "rgba(255,138,128,0.5)", 28);
+  drawText(won ? "🌸" : "🥀", x + cardW / 2, y + 66, 52, "#ffffff", 800, "center");
+  drawText(won ? "The Orchard Blooms!" : "The Core Has Fallen", x + cardW / 2, y + 122, clamp(cardW * 0.062, 32, 46), "#ffffff", 950, "center");
+  wrapText(won ? "Fifteen waves turned aside, and every gear in the orchard is singing." : "The rust pests reached the Heartwood. Replant, rotate earlier, and try a new garden.", x + cardW / 2, y + 162, cardW - 100, 21, 15, "rgba(235,248,235,0.82)", 600, "center", 2);
+
+  const stats = [
+    ["Score", Math.floor(state.score).toLocaleString()],
+    ["Wave", state.wave + " / " + MAX_WAVE],
+    ["Pests stopped", state.kills.toLocaleString()],
+    ["Core", Math.max(0, state.core) + " / " + state.maxCore],
+    ["Time", formatTime(state.finishedAt - state.startedAt)],
+    ["Best", best.score.toLocaleString()]
+  ];
+  const statW = (cardW - 72) / 3;
+  stats.forEach(([label, value], i) => {
+    const sx = x + 24 + (i % 3) * (statW + 12);
+    const sy = y + 218 + Math.floor(i / 3) * 82;
+    panelBox(sx, sy, statW, 68, "rgba(255,255,255,0.07)", "rgba(255,255,255,0.1)", 15);
+    drawText(label.toUpperCase(), sx + statW / 2, sy + 19, 10, "rgba(235,248,235,0.62)", 900, "center");
+    drawText(value, sx + statW / 2, sy + 45, 22, "#ffffff", 950, "center");
+  });
+
+  const buttonW = Math.min(340, cardW - 110);
+  addButton("restart", x + (cardW - buttonW) / 2, y + cardH - 82, buttonW, 54, "↻  Plant Again", { primary: true, fontSize: 18 });
+}
+
+function boardCellAt(clientX, clientY) {
+  const gx = Math.floor((clientX - view.boardX) / view.cell);
+  const gy = Math.floor((clientY - view.boardY) / view.cell);
+  if (gx < 0 || gx >= COLS || gy < 0 || gy >= ROWS) return null;
+  return { x: gx, y: gy };
+}
+
+function activateButton(button) {
+  if (!button || button.disabled) return false;
+  ensureAudio();
+  const id = button.id;
+  if (id === "start" || id === "restart") {
+    resetGame("playing");
+    sound("plant");
+  } else if (id === "help") {
+    if (state.mode !== "help") state.previousMode = state.mode;
+    state.mode = "help";
+    sound("click");
+  } else if (id === "close-help") {
+    state.mode = state.previousMode === "help" ? "playing" : state.previousMode;
+    sound("click");
+  } else if (id === "build") {
+    state.selectedBuild = button.data;
+    state.selectedTower = null;
+    setMessage(TOWERS[button.data].name + " selected. Click a green plot to plant.", 3);
+    sound("click");
+  } else if (id === "season") {
+    rotateSeason(true);
+  } else if (id === "wave") {
+    startWave();
+  } else if (id === "upgrade") {
+    upgradeSelected();
+  } else if (id === "sell") {
+    sellSelected();
+  } else if (id === "pause" || id === "resume") {
+    if (state.mode === "playing") {
+      state.paused = !state.paused;
+      sound("click");
+    }
+  } else if (id === "speed") {
+    state.speed = state.speed >= 3 ? 1 : state.speed + 1;
+    setMessage("Speed " + state.speed + "×", 1.6);
+    sound("click");
+  } else if (id === "mute") {
+    state.muted = !state.muted;
+    if (!state.muted) sound("click");
+  }
+  return true;
+}
+
+canvas.addEventListener("pointermove", event => {
+  mouse.x = event.clientX;
+  mouse.y = event.clientY;
+  state.hover = boardCellAt(event.clientX, event.clientY);
+  if (state.hover) state.cursor = { ...state.hover };
+});
+
+canvas.addEventListener("pointerdown", event => {
+  canvas.focus();
+  ensureAudio();
+  mouse.x = event.clientX;
+  mouse.y = event.clientY;
+  mouse.down = true;
+
+  for (let i = buttons.length - 1; i >= 0; i--) {
+    const button = buttons[i];
+    if (mouse.x >= button.x && mouse.x <= button.x + button.w && mouse.y >= button.y && mouse.y <= button.y + button.h) {
+      activateButton(button);
+      return;
+    }
+  }
+
+  if (state.mode !== "playing" || state.paused) return;
+  const cell = boardCellAt(event.clientX, event.clientY);
+  if (!cell) return;
+  state.cursor = cell;
+  const existing = towerAt(cell.x, cell.y);
+  if (existing) {
+    state.selectedTower = existing;
+    state.selectedBuild = existing.type;
+    sound("click");
+  } else {
+    plantTower(cell.x, cell.y);
+  }
+});
+
+canvas.addEventListener("pointerup", () => { mouse.down = false; });
+canvas.addEventListener("pointerleave", () => {
+  mouse.x = -999; mouse.y = -999; mouse.down = false; state.hover = null;
+});
+canvas.addEventListener("contextmenu", event => {
+  event.preventDefault();
+  state.selectedTower = null;
+});
+
+window.addEventListener("keydown", event => {
+  const key = event.key.toLowerCase();
+  if ([" ", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(key)) event.preventDefault();
+  ensureAudio();
+
+  if (key === "m") {
+    state.muted = !state.muted;
+    if (!state.muted) sound("click");
+    return;
+  }
+  if (key === "h") {
+    if (state.mode === "help") state.mode = state.previousMode;
+    else { state.previousMode = state.mode; state.mode = "help"; }
+    sound("click");
+    return;
+  }
+  if (key === "escape") {
+    if (state.mode === "help") state.mode = state.previousMode;
+    else if (state.selectedTower) state.selectedTower = null;
+    else if (state.mode === "playing") state.paused = !state.paused;
+    return;
+  }
+
+  if (state.mode === "title") {
+    if (key === "enter" || key === " ") { resetGame("playing"); sound("plant"); }
+    return;
+  }
+  if (state.mode === "won" || state.mode === "lost") {
+    if (key === "enter" || key === " " || key === "r") { resetGame("playing"); sound("plant"); }
+    return;
+  }
+  if (state.mode !== "playing") return;
+
+  if (key >= "1" && key <= "4") {
+    state.selectedBuild = Number(key) - 1;
+    state.selectedTower = null;
+    setMessage(TOWERS[state.selectedBuild].name + " selected.", 2.2);
+    sound("click");
+  } else if (key === "arrowleft" || key === "a") {
+    state.cursor.x = clamp(state.cursor.x - 1, 0, COLS - 1);
+  } else if (key === "arrowright" || key === "d") {
+    state.cursor.x = clamp(state.cursor.x + 1, 0, COLS - 1);
+  } else if (key === "arrowup" || key === "w") {
+    state.cursor.y = clamp(state.cursor.y - 1, 0, ROWS - 1);
+  } else if (key === "arrowdown" || key === "s") {
+    state.cursor.y = clamp(state.cursor.y + 1, 0, ROWS - 1);
+  } else if (key === "enter") {
+    const existing = towerAt(state.cursor.x, state.cursor.y);
+    if (existing && state.selectedTower !== existing) {
+      state.selectedTower = existing;
+      state.selectedBuild = existing.type;
+    } else if (!existing && canPlant(state.cursor.x, state.cursor.y) && state.gears >= TOWERS[state.selectedBuild].cost) {
+      plantTower(state.cursor.x, state.cursor.y);
+    } else if (!state.waveActive) {
+      startWave();
+    } else if (!existing) {
+      plantTower(state.cursor.x, state.cursor.y);
+    }
+  } else if (key === " ") {
+    rotateSeason(true);
+  } else if (key === "p") {
+    state.paused = !state.paused;
+    sound("click");
+  } else if (key === "f") {
+    state.speed = state.speed >= 3 ? 1 : state.speed + 1;
+    setMessage("Speed " + state.speed + "×", 1.6);
+    sound("click");
+  } else if (key === "u") {
+    upgradeSelected();
+  } else if (key === "x") {
+    sellSelected();
+  } else if (key === "r" && state.paused) {
+    resetGame("playing");
+  }
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && state.mode === "playing" && state.waveActive) state.paused = true;
+});
+
+function frame(now) {
+  const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+  lastTime = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+
+canvas.focus();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

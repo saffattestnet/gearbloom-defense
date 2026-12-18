@@ -1,0 +1,18 @@
+{
+  "$schema": "https://opengame.io/schema/opengame.json",
+  "title": "Gearbloom Defense",
+  "tagline": "Turn the seasons. Grow the defense.",
+  "description": "Plant clockwork flowers, rotate the four seasons, and defend the Heartwood Core through fifteen waves of rust pests. Match each flower to its blooming season, break enemy wards with the opposite season, upgrade your garden, and face the Rustbound King.",
+  "genre": "strategy",
+  "kind": "game",
+  "build": {
+    "output": "."
+  },
+  "controls": [
+    "keyboard",
+    "mouse"
+  ],
+  "players": {
+    "mode": "single"
+  }
+}
